@@ -51,7 +51,7 @@ def _update_ytdlp() -> bool:
     """Ставит свежую версию yt-dlp (Instagram и YouTube часто меняют защиту)."""
     try:
         r = subprocess.run(
-            [sys.executable, "-m", "pip", "install", "-U", "--quiet", "--no-cache-dir", "yt-dlp[default]"],
+            [sys.executable, "-m", "pip", "install", "-U", "--quiet", "--no-cache-dir", "yt-dlp[default,curl-cffi]"],
             timeout=240,
             capture_output=True,
         )
@@ -822,6 +822,11 @@ def _video_meta(path: Path) -> dict:
     return meta
 
 
+def _log_ffmpeg(e: subprocess.CalledProcessError) -> None:
+    """Пишет в лог настоящую причину ошибки ffmpeg (код -9 = процесс убит, обычно не хватило памяти)."""
+    logging.error("ffmpeg: код %s\n%s", e.returncode, (e.stderr or b"").decode(errors="replace")[-1500:])
+
+
 def make_telegram_video(path: Path, out_dir: str) -> tuple[Path, dict]:
     """Делает из любого видео mp4, которое Telegram сохранит в галерею. Возвращает (файл, параметры отправки)."""
     info = _probe_json(path)
@@ -847,7 +852,23 @@ def make_telegram_video(path: Path, out_dir: str) -> tuple[Path, dict]:
         ]
     cmd += ["-c:a", "copy"] if audio_ok else ["-c:a", "aac", "-b:a", "128k"]
     cmd += ["-movflags", "+faststart", "-map_metadata", "-1", str(out)]
-    subprocess.run(cmd, check=True, capture_output=True, timeout=7200)
+    try:
+        subprocess.run(cmd, check=True, capture_output=True, timeout=7200)
+    except subprocess.CalledProcessError as e:
+        _log_ffmpeg(e)
+        # вторая попытка с минимальным расходом памяти: 1 поток, не больше 720p
+        light = [
+            "ffmpeg", "-y", "-threads", "1", "-i", str(path), "-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn",
+            "-filter_threads", "1", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "26",
+            "-pix_fmt", "yuv420p", "-threads", "1",
+            "-vf", "scale='if(gt(iw,ih),-2,min(720,trunc(iw/2)*2))':'if(gt(iw,ih),min(720,trunc(ih/2)*2),-2)'",
+            "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", "-map_metadata", "-1", str(out),
+        ]
+        try:
+            subprocess.run(light, check=True, capture_output=True, timeout=7200)
+        except subprocess.CalledProcessError as e2:
+            _log_ffmpeg(e2)
+            out = path  # перекодировать не вышло — отправляем оригинал, чтобы человек получил видео
 
     kwargs = _video_meta(out)
     thumb = Path(out_dir) / f"{out.stem}_thumb.jpg"
@@ -974,6 +995,8 @@ def download(url: str, mode: str, quality: str, out_dir: str, state: dict) -> li
         )
     else:
         h = quality
+        # Instagram: сначала берём готовый H.264, чтобы не перекодировать на слабом сервере
+        sort = ["vcodec:h264", "res", "acodec:m4a"] if is_instagram(url) else ["res", "vcodec:h264", "acodec:m4a"]
         opts.update(
             {
                 # ba[ext=m4a] даёт AAC-звук, а [acodec!=none] не даёт выбрать видео без звука
@@ -982,7 +1005,7 @@ def download(url: str, mode: str, quality: str, out_dir: str, state: dict) -> li
                     f"b[height<={h}][acodec!=none]/b[acodec!=none]/b"
                 ),
                 # при равном разрешении предпочитаем H.264 — его не надо перекодировать
-                "format_sort": ["res", "vcodec:h264", "acodec:m4a"],
+                "format_sort": sort,
                 "merge_output_format": "mp4",
                 # при склейке перекодируем звук в AAC, его проигрывают все телефоны
                 "postprocessor_args": {"merger": ["-c:v", "copy", "-c:a", "aac"]},
