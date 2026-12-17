@@ -1913,6 +1913,86 @@ async def broadcast_confirm(call: CallbackQuery, bot: Bot):
     task.add_done_callback(bg_tasks.discard)
 
 
+# ====================== админ: список пользователей и личные сообщения ======================
+USERS_PAGE = 15
+dm_target: dict[int, int] = {}  # админ -> id пользователя, которому он сейчас пишет
+
+
+def _users_view(page: int) -> tuple[str, InlineKeyboardMarkup]:
+    total = db.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+    pages = max(1, (total + USERS_PAGE - 1) // USERS_PAGE)
+    page = min(max(page, 0), pages - 1)
+    rows = db.execute(
+        "SELECT id, lang, joined FROM users ORDER BY joined DESC, id DESC LIMIT ? OFFSET ?",
+        (USERS_PAGE, page * USERS_PAGE),
+    ).fetchall()
+    kb_rows = []
+    for r in rows:
+        when = time.strftime("%d.%m.%Y", time.localtime(r["joined"] or 0))
+        kb_rows.append([InlineKeyboardButton(
+            text=f"{r['id']} · {r['lang'] or '-'} · {when}",
+            callback_data=f"udm:{r['id']}",
+        )])
+    nav = []
+    if page > 0:
+        nav.append(InlineKeyboardButton(text="◀️", callback_data=f"ulist:{page - 1}"))
+    nav.append(InlineKeyboardButton(text=f"{page + 1}/{pages}", callback_data=f"ulist:{page}"))
+    if page < pages - 1:
+        nav.append(InlineKeyboardButton(text="▶️", callback_data=f"ulist:{page + 1}"))
+    kb_rows.append(nav)
+    text = f"👥 Пользователей: {total}\nНажми на ID, чтобы написать этому пользователю."
+    return text, InlineKeyboardMarkup(inline_keyboard=kb_rows)
+
+
+@dp.message(Command("users"))
+async def users_cmd(message: Message):
+    if message.from_user.id not in ADMIN_IDS:
+        return
+    text, kb = _users_view(0)
+    await message.answer(text, reply_markup=kb)
+
+
+@dp.callback_query(F.data.startswith("ulist:"))
+async def users_page(call: CallbackQuery):
+    if call.from_user.id not in ADMIN_IDS:
+        await call.answer()
+        return
+    text, kb = _users_view(int(call.data.split(":", 1)[1]))
+    await call.answer()
+    await call.message.edit_text(text, reply_markup=kb)
+
+
+@dp.callback_query(F.data.startswith("udm:"))
+async def dm_start(call: CallbackQuery):
+    if call.from_user.id not in ADMIN_IDS:
+        await call.answer()
+        return
+    target = int(call.data.split(":", 1)[1])
+    dm_target[call.from_user.id] = target
+    await call.answer()
+    await call.message.answer(
+        f"✉️ Пиши сообщение для {target}: текст, фото или видео.\n"
+        "Все следующие сообщения пойдут ему, пока не нажмёшь /cancel."
+    )
+
+
+@dp.message(lambda m: m.from_user.id in dm_target and not (m.text or "").startswith("/"))
+async def dm_send(message: Message):
+    if message.from_user.id not in ADMIN_IDS:
+        dm_target.pop(message.from_user.id, None)
+        return
+    target = dm_target[message.from_user.id]
+    try:
+        await message.copy_to(target)
+        await message.answer(f"✅ Отправлено: {target}")
+    except TelegramForbiddenError:
+        dm_target.pop(message.from_user.id, None)
+        await message.answer(f"❌ {target} заблокировал бота, сообщение не доставлено.")
+    except Exception as e:
+        logging.exception("Не удалось написать пользователю")
+        await message.answer(f"❌ Не отправилось: {str(e)[:200]}")
+
+
 # ====================== админ: каналы для подписки ======================
 awaiting_channel: set[int] = set()
 
@@ -1947,6 +2027,9 @@ async def channels_cmd(message: Message, bot: Bot):
 
 @dp.message(Command("cancel"))
 async def cancel_cmd(message: Message):
+    if message.from_user.id in dm_target:
+        dm_target.pop(message.from_user.id)
+        await message.answer("Отменено. Личные сообщения пользователям выключены.")
     if message.from_user.id in awaiting_channel:
         awaiting_channel.discard(message.from_user.id)
         await message.answer("Отменено.")
@@ -2043,6 +2126,15 @@ async def got_link(message: Message, bot: Bot):
 
     if STORY_RE.search(url):  # сторис качаем сразу, без вопроса о формате
         await start_story(bot, message, uid, url)
+        return
+
+    if is_instagram(url):  # Instagram: сразу видео в 720p, без меню формата и качества
+        problem = limit_problem(uid)
+        if problem:
+            await message.answer(problem)
+            return
+        status = await message.answer(f"{t(uid, 'downloading')}\n{bar(0)} 0%")
+        await process_download(bot, message, status, uid, url, "video", IG_QUALITY)
         return
 
     row = get_user(uid)
