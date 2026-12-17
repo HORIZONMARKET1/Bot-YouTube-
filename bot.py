@@ -1913,9 +1913,8 @@ async def broadcast_confirm(call: CallbackQuery, bot: Bot):
     task.add_done_callback(bg_tasks.discard)
 
 
-# ====================== админ: список пользователей и личные сообщения ======================
+# ====================== админ: список пользователей ======================
 USERS_PAGE = 15
-dm_target: dict[int, int] = {}  # админ -> id пользователя, которому он сейчас пишет
 
 
 def _users_view(page: int) -> tuple[str, InlineKeyboardMarkup]:
@@ -1931,7 +1930,7 @@ def _users_view(page: int) -> tuple[str, InlineKeyboardMarkup]:
         when = time.strftime("%d.%m.%Y", time.localtime(r["joined"] or 0))
         kb_rows.append([InlineKeyboardButton(
             text=f"{r['id']} · {r['lang'] or '-'} · {when}",
-            callback_data=f"udm:{r['id']}",
+            url=f"tg://user?id={r['id']}",  # открывает чат с пользователем в Telegram
         )])
     nav = []
     if page > 0:
@@ -1940,7 +1939,7 @@ def _users_view(page: int) -> tuple[str, InlineKeyboardMarkup]:
     if page < pages - 1:
         nav.append(InlineKeyboardButton(text="▶️", callback_data=f"ulist:{page + 1}"))
     kb_rows.append(nav)
-    text = f"👥 Пользователей: {total}\nНажми на ID, чтобы написать этому пользователю."
+    text = f"👥 Пользователей: {total}\nНажми на ID, чтобы открыть чат с пользователем."
     return text, InlineKeyboardMarkup(inline_keyboard=kb_rows)
 
 
@@ -1960,37 +1959,6 @@ async def users_page(call: CallbackQuery):
     text, kb = _users_view(int(call.data.split(":", 1)[1]))
     await call.answer()
     await call.message.edit_text(text, reply_markup=kb)
-
-
-@dp.callback_query(F.data.startswith("udm:"))
-async def dm_start(call: CallbackQuery):
-    if call.from_user.id not in ADMIN_IDS:
-        await call.answer()
-        return
-    target = int(call.data.split(":", 1)[1])
-    dm_target[call.from_user.id] = target
-    await call.answer()
-    await call.message.answer(
-        f"✉️ Пиши сообщение для {target}: текст, фото или видео.\n"
-        "Все следующие сообщения пойдут ему, пока не нажмёшь /cancel."
-    )
-
-
-@dp.message(lambda m: m.from_user.id in dm_target and not (m.text or "").startswith("/"))
-async def dm_send(message: Message):
-    if message.from_user.id not in ADMIN_IDS:
-        dm_target.pop(message.from_user.id, None)
-        return
-    target = dm_target[message.from_user.id]
-    try:
-        await message.copy_to(target)
-        await message.answer(f"✅ Отправлено: {target}")
-    except TelegramForbiddenError:
-        dm_target.pop(message.from_user.id, None)
-        await message.answer(f"❌ {target} заблокировал бота, сообщение не доставлено.")
-    except Exception as e:
-        logging.exception("Не удалось написать пользователю")
-        await message.answer(f"❌ Не отправилось: {str(e)[:200]}")
 
 
 # ====================== админ: каналы для подписки ======================
@@ -2027,9 +1995,6 @@ async def channels_cmd(message: Message, bot: Bot):
 
 @dp.message(Command("cancel"))
 async def cancel_cmd(message: Message):
-    if message.from_user.id in dm_target:
-        dm_target.pop(message.from_user.id)
-        await message.answer("Отменено. Личные сообщения пользователям выключены.")
     if message.from_user.id in awaiting_channel:
         awaiting_channel.discard(message.from_user.id)
         await message.answer("Отменено.")
