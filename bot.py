@@ -7772,8 +7772,25 @@ async def sh_client_update(bot: Bot, rec: dict, text: str, kb=None):
     await bot.send_message(uid, text, reply_markup=kb)
 
 
-def sh_btn(text: str, data: str | None = None, url: str | None = None) -> InlineKeyboardButton:
-    return InlineKeyboardButton(text=text, callback_data=data, url=url)
+def sh_btn(text: str, data: str | None = None, url: str | None = None,
+           style: str | None = None) -> InlineKeyboardButton:
+    kw = dict(text=text, callback_data=data, url=url)
+    if style:
+        try:
+            return InlineKeyboardButton(**kw, style=style)
+        except Exception:
+            pass
+    return InlineKeyboardButton(**kw)
+
+
+def sh_style_rows(cb_prefix: str):
+    """Строки выбора цвета кнопки: cb_prefix + none|primary|success|danger."""
+    return [
+        [sh_btn("Без цвета", f"{cb_prefix}none")],
+        [sh_btn("🔵 Синий", f"{cb_prefix}primary")],
+        [sh_btn("🟢 Зелёный", f"{cb_prefix}success")],
+        [sh_btn("🔴 Красный", f"{cb_prefix}danger")],
+    ]
 
 
 def sh_kb(rows) -> InlineKeyboardMarkup:
@@ -7792,7 +7809,7 @@ def sh_support_kb():
 
 
 def sh_main_menu(shop: SHShop):
-    rows = [[sh_btn(p["title"], f"prod:{pid}")]
+    rows = [[sh_btn(p["title"], f"prod:{pid}", style=p.get("style"))]
             for pid, p in shop.db["products"].items() if p["active"]]
     rows.append([sh_btn("👤 Профиль", "profile")])
     return sh_kb(rows)
@@ -7914,6 +7931,7 @@ def sh_deposit_admin_text(d: dict) -> str:
 def sh_admin_menu(shop: SHShop):
     rows = [[sh_btn(f"✏️ {p['title']}", f"adm:p:{pid}")]
             for pid, p in shop.db["products"].items()]
+    rows.append([sh_btn("➕ Добавить кнопку", "adm:newprod")])
     rows.append([sh_btn("💳 Суммы пополнения", "adm:amounts")])
     rows.append([sh_btn("💱 Курс рубля", "adm:rate")])
     rows.append([sh_btn("⬅️ В меню", "menu")])
@@ -7941,6 +7959,7 @@ def sh_product_admin_kb(pid: str, p: dict):
         [sh_btn("🗑 Убрать фото товара", f"adm:nophoto:{pid}")],
         [sh_btn("📝 Надпись под фото", f"adm:caption:{pid}")],
         [sh_btn(pay_label, f"adm:pay:{pid}")],
+        [sh_btn("🎨 Цвет кнопки", f"adm:color:{pid}")],
         [sh_btn("👁 Показать / скрыть", f"adm:toggle:{pid}")],
         [sh_btn("📦 Пакеты (UC, сумма и фото)", f"adm:pk:{pid}")],
         [sh_btn("⬅️ Назад", "adm:menu")],
@@ -8032,18 +8051,24 @@ async def sh_create_receipt_order(shop: SHShop, user, pubg: str, draft: dict, sc
 
 @sh_dp.message(CommandStart())
 async def sh_start(message: Message):
+    """/start: убирает сообщение /start и прошлое меню, затем показывает новое меню."""
     shop = SH_SHOP
     if shop is None:
         return
     uid = message.from_user.id
+    chat_id = message.chat.id
+    old = sh_state(uid).get("screen")
     sh_reset(uid)
     try:
         await message.delete()
-    except Exception:
-        pass
-    st = sh_state(uid)
-    st["screen"] = await sh_show(message.bot, message.chat.id, SH_MAIN_TEXT, sh_main_menu(shop),
-                                 screen=st.get("screen"))
+    except Exception as e:
+        sh_log.warning("Не удалось удалить /start: %s", e)
+    if old:
+        try:
+            await message.bot.delete_message(chat_id, old[0])
+        except Exception as e:
+            sh_log.warning("Не удалось удалить прошлое меню: %s", e)
+    sh_state(uid)["screen"] = await sh_show(message.bot, chat_id, SH_MAIN_TEXT, sh_main_menu(shop))
 
 
 @sh_dp.callback_query()
@@ -8314,6 +8339,28 @@ async def sh_on_callback(call: CallbackQuery):
             await msg.answer(f"Введите курс: сколько сомони стоит 1 ₽.\nСейчас: 1 ₽ = {sh_rate():.4f} {SH_CURRENCY}\nНапример: 0.1140")
             return
 
+        if act == "newprod":
+            sh_reset(uid)
+            sh_state(uid)["mode"] = "newprod_title"
+            await msg.answer("Введите название новой кнопки (например: Купить UC):")
+            return
+
+        if act == "nstyle":
+            ns = sh_state(uid)
+            if ns.get("mode") != "newprod_style":
+                await msg.edit_text("Сессия устарела. Начните заново.", reply_markup=sh_admin_menu(shop))
+                return
+            style = None if parts[2] == "none" else parts[2]
+            title = ns["new_title"]
+            sh_reset(uid)
+            new_pid = secrets.token_hex(3)
+            prod = sh_prod(title, pay="receipt", packages={})
+            prod["style"] = style
+            ok = await sh_mutate(shop, f"add product {new_pid}",
+                                 lambda: shop.db["products"].update({new_pid: prod}))
+            await sh_admin_result(msg, shop, ok)
+            return
+
         pid = parts[2]
         p = shop.db["products"].get(pid)
         if not p:
@@ -8352,6 +8399,18 @@ async def sh_on_callback(call: CallbackQuery):
             p = shop.db["products"][pid]
             note = "" if ok else "\n❌ Не сохранено"
             await msg.edit_text(sh_product_admin_text(p) + note, reply_markup=sh_product_admin_kb(pid, p))
+
+        elif act == "color":
+            await msg.edit_text(f"🎨 Цвет кнопки: {p['title']}",
+                                reply_markup=sh_kb(sh_style_rows(f"adm:setc:{pid}:") +
+                                                   [[sh_btn("⬅️ Назад", f"adm:p:{pid}")]]))
+
+        elif act == "setc":
+            style = None if parts[3] == "none" else parts[3]
+            await sh_mutate(shop, f"button color {pid}",
+                            lambda: shop.db["products"][pid].update(style=style))
+            p = shop.db["products"][pid]
+            await msg.edit_text(sh_product_admin_text(p), reply_markup=sh_product_admin_kb(pid, p))
 
         elif act == "toggle":
             new = not p["active"]
@@ -8564,7 +8623,18 @@ async def sh_on_message(message: Message):
     if not message.text:
         return
 
-    if mode == "rename_prod":
+    if mode == "newprod_title":
+        if not text:
+            await message.answer("Введите название кнопки текстом:")
+            return
+        st["new_title"] = text[:64]
+        st["mode"] = "newprod_style"
+        await message.answer("Выберите цвет кнопки:", reply_markup=sh_kb(sh_style_rows("adm:nstyle:")))
+
+    elif mode == "newprod_style":
+        await message.answer("Выберите цвет кнопкой выше.")
+
+    elif mode == "rename_prod":
         sh_reset(uid)
         ok = await sh_mutate(shop, "rename product",
                              lambda: shop.db["products"][pid].update(title=text[:64]))
