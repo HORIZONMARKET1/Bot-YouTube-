@@ -1653,6 +1653,7 @@ async def start_web_server(bot: Bot, bot2: "Bot | None" = None):
         app.router.add_get("/health", lambda r: web.Response(text="ok"))
         app.router.add_post("/api/recognize", api_recognize)
         app.router.add_post("/api/download", api_download)
+        sh_register_routes(app)  # API магазина BABY UC (для мини-приложения)
         if bot2 is not None:
             ig_register_routes(app)  # вебхук Instagram, вход через Instagram, клики, картинки
         runner = web.AppRunner(app)
@@ -7448,20 +7449,22 @@ async def ig_setup_commands(bot: Bot):
             pass
 
 
-# ====================== магазин UC / PUBG (третий бот) ======================
-# Настройки (в .env или в переменных окружения bothost):
-#   PUBG_BOT_TOKEN  — токен бота магазина (от @BotFather)
-#   PUBG_ADMIN_ID   — ID админа(ов) магазина через запятую (если не задан — берётся ADMIN_ID)
-#   GH_TOKEN        — токен GitHub с правом Contents: Read and write на приватный репозиторий
-#   GH_REPO         — приватный репозиторий, например HORIZONMARKET1/PUBg
-#   GH_BRANCH       — ветка (по умолчанию main)
-#   SH_CURRENCY     — валюта в тексте (по умолчанию сомони)
+# ====================== магазин BABY UC (третий бот) ======================
+# Настройки (переменные окружения bothost):
+#   PUBG_BOT_TOKEN   — токен бота магазина (от @BotFather)
+#   PUBG_ADMIN_ID    — ID админов через запятую (если не задан — берётся ADMIN_ID)
+#   GH_TOKEN         — токен GitHub с правом Contents: Read and write на приватный репозиторий
+#   GH_REPO          — приватный репозиторий, например HORIZONMARKET1/PUBg
+#   GH_BRANCH        — ветка (по умолчанию main)
+#   SHOP_WEBAPP_URL  — https-ссылка на index.html мини-приложения (GitHub Pages)
+#   SHOP_API_URL     — публичный адрес этого бота на bothost, без / на конце
+#   SHOP_START_PHOTO — фото для /start (по умолчанию baby_start.png рядом с bot.py)
 import copy  # noqa: E402
-import math  # noqa: E402
 import secrets  # noqa: E402
-from datetime import datetime, timezone  # noqa: E402
+from datetime import datetime  # noqa: E402
 import aiohttp  # noqa: E402
 from aiogram.exceptions import TelegramBadRequest  # noqa: E402
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo  # noqa: E402
 
 SH_TOKEN = (os.getenv("PUBG_BOT_TOKEN") or "").strip()
 SH_ADMIN_IDS = {
@@ -7471,48 +7474,34 @@ SH_ADMIN_IDS = {
 SH_GH_TOKEN = (os.getenv("GH_TOKEN") or "").strip()
 SH_GH_REPO = (os.getenv("GH_REPO") or "").strip()
 SH_GH_BRANCH = (os.getenv("GH_BRANCH") or "main").strip()
-SH_CURRENCY = (os.getenv("SH_CURRENCY") or "сомони").strip()
-SH_DB_FILE = "data/db.json"
+SH_WEBAPP_URL = (os.getenv("SHOP_WEBAPP_URL") or "https://horizonmarket1.github.io/Bot-YouTube-/PUBG/").strip()
+SH_API_URL = (os.getenv("SHOP_API_URL") or "").strip().rstrip("/")
+SH_START_PHOTO = (os.getenv("SHOP_START_PHOTO") or str(Path(__file__).resolve().parent / "baby_start.png")).strip()
+SH_DB_FILE = "data/baby_uc.json"
+SH_CURRENCY = "TJS"
+SH_CATS = ["UC", "PRIME", "ELITE PASS"]
 SH_SUPPORT_URL = "https://t.me/IDIEVW"
 SH_PAYMENT_INFO = (
-    "• DC City: +992 978217711\n"
-    "• Alif Mobi: +992 978117811\n"
-    "• Перевод на карту: 4444 8888 1227 1025"
+    "• Перевод по номеру: +992 978117811\n"
+    "• Перевод по карте: 4444 8888 1227 1025"
 )
-SH_MAIN_TEXT = "Добро пожаловать! Выберите товар:"
-SH_PENDING = ("в обработке", "проверяется")          # статусы заказов, которые ждут админа
-SH_CLIENT_MODES = {"dep_receipt", "receipt_buy", "set_id", "buy_id", "receipt_id"}
+SH_PENDING_ORDER = "в обработке"
+SH_PENDING_DEPOSIT = "проверяется"
 sh_log = logging.getLogger("shop")
 
-
-def sh_pkg(title, price=0, photo=None):
-    """Пакет (например, 60 UC): своя цена и своё фото."""
-    return {"title": title, "price": price, "active": True, "photo": photo}
-
-
-def sh_prod(title, pay="receipt", packages=None):
-    """pay: 'balance' — оплата с баланса бота; 'receipt' — перевод и чек."""
-    return {
-        "title": title, "active": True, "photo": None, "caption": "", "pay": pay,
-        "packages": packages if packages is not None else {"main": sh_pkg(title)},
-    }
-
-
 SH_DEFAULT_DB = {
-    "products": {
-        "uc": sh_prod("UC", pay="balance", packages={}),
-        "prime": sh_prod("PRIME ♕", pay="balance"),
-        "prime_plus": sh_prod("PRIME PLUS ♛"),
-        "a22_elite": sh_prod("A22 ELITE PASS (LV1-50)"),
-        "elite": sh_prod("ELITE PASS (LV1-100)"),
-        "elite_plus": sh_prod("ELITE PASS PLUS (LV1-100)"),
-    },
-    "topup_amounts": [5, 10, 20, 50],
-    "rate": 0.114,  # 1 ₽ = rate сомони; админ меняет в панели
-    "clients": {},      # uid -> {name, username, pubg_id, balance}
-    "orders": [],       # покупки
-    "deposits": [],     # пополнения баланса
+    "products": {},   # id -> {id, name, cat, price, old, image, active}
+    "clients": {},    # uid (строка) -> {uid, name, username, player_id, balance, purchases}
+    "orders": [],     # заказы, новые сверху
+    "deposits": [],   # заявки на пополнение, новые сверху
+    "next_id": 1,     # счётчик номеров заказов и пополнений
 }
+SH_DB: dict = copy.deepcopy(SH_DEFAULT_DB)
+SH_STORAGE: "SHStorage | None" = None
+SH_LOCK: "asyncio.Lock | None" = None
+SH_BOT: "Bot | None" = None
+SH_UD: dict[int, dict] = {}  # uid -> {"menu": id сообщения с меню}
+sh_dp = Dispatcher()
 
 
 class SHStorage:
@@ -7564,1171 +7553,19 @@ class SHStorage:
                     raise RuntimeError(f"GitHub {r.status}: {await r.text()}")
 
 
-class SHShop:
-    def __init__(self, storage: SHStorage, db: dict):
-        self.storage = storage
-        self.db = db
-
-    async def persist(self, message: str) -> bool:
-        try:
-            await self.storage.save(self.db, message)
-            return True
-        except Exception:
-            sh_log.exception("Не удалось сохранить: %s", message)
-            return False
-
-
-SH_SHOP: "SHShop | None" = None
-SH_BOT: "Bot | None" = None
-SH_UD: dict[int, dict] = {}  # состояние диалога: uid -> {mode, screen, ...}
-sh_dp = Dispatcher()
-
-
-async def sh_mutate(shop: SHShop, message: str, change) -> bool:
-    """Меняет базу и сохраняет в GitHub. При ошибке откатывает изменения."""
-    backup = copy.deepcopy(shop.db)
-    change()
-    if await shop.persist(message):
-        return True
-    shop.db.clear()
-    shop.db.update(backup)
-    return False
-
-
-def sh_state(uid: int) -> dict:
-    return SH_UD.setdefault(uid, {})
-
-
-def sh_reset(uid: int):
-    """Сбрасывает состояние диалога, но сохраняет ссылку на экран."""
-    screen = SH_UD.get(uid, {}).get("screen")
-    SH_UD[uid] = {"screen": screen} if screen else {}
-
-
-def sh_money(x) -> str:
-    return f"{float(x):.2f} {SH_CURRENCY}"
-
-
-def sh_rate() -> float:
-    """Курс: сколько сомони в одном рубле (меняет админ)."""
-    shop = SH_SHOP
-    return float(shop.db.get("rate") or 0.114) if shop else 0.114
-
-
-def sh_both(x) -> str:
-    """Цена в сомони и её эквивалент в рублях по текущему курсу."""
-    rub = round(float(x) / sh_rate(), 2)
-    return f"{float(x):.2f} {SH_CURRENCY} (≈ {rub:.2f} ₽)"
-
-
-def sh_rate_line() -> str:
-    return f"Курс: 1 ₽ = {sh_rate():.4f} {SH_CURRENCY}"
-
-
-def sh_next_id(items) -> int:
-    return max((i["id"] for i in items), default=0) + 1
-
-
-def sh_find(items, oid):
-    return next((i for i in items if i["id"] == oid), None)
-
-
-def sh_parse_price(text: str):
-    """Принимает целые и дробные числа: 60, 9.50, 9,5. Возвращает float или None."""
-    try:
-        v = float(text.strip().replace(",", "."))
-    except ValueError:
-        return None
-    if not math.isfinite(v) or v <= 0:
-        return None
-    return round(v, 2)
-
-
-def sh_valid_pubg(text: str) -> bool:
-    return text.isdigit() and 5 <= len(text) <= 15
-
-
-def sh_now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
-
-
-def sh_is_admin(uid: int) -> bool:
-    return uid in SH_ADMIN_IDS
-
-
-def sh_client_rec(shop: SHShop, user) -> dict:
-    return shop.db["clients"].setdefault(str(user.id), {
-        "name": user.full_name, "username": user.username or "", "pubg_id": "", "balance": 0,
-    })
-
-
-def sh_client_balance(shop: SHShop, uid: int) -> float:
-    return round(shop.db["clients"].get(str(uid), {}).get("balance", 0), 2)
-
-
-def sh_client_pubg(shop: SHShop, uid: int) -> str:
-    return shop.db["clients"].get(str(uid), {}).get("pubg_id", "")
-
-
-def sh_purchases_count(shop: SHShop, uid: int) -> int:
-    return sum(1 for o in shop.db["orders"] if o["user_id"] == uid and o["status"] == "успешно")
-
-
-def sh_credit(shop: SHShop, uid: int, amount: float):
-    c = shop.db["clients"][str(uid)]
-    c["balance"] = round(c["balance"] + amount, 2)
-
-
-def sh_save_pubg(shop: SHShop, user, pubg: str):
-    c = sh_client_rec(shop, user)
-    c.update(name=user.full_name, username=user.username or "", pubg_id=pubg)
-
-
-def sh_set_order_status(shop: SHShop, oid: int, status: str, refund: bool):
-    order = sh_find(shop.db["orders"], oid)
-    order["status"] = status
-    if refund:
-        sh_credit(shop, order["user_id"], order["price"])
-
-
-def sh_set_deposit_status(shop: SHShop, did: int, status: str):
-    dep = sh_find(shop.db["deposits"], did)
-    dep["status"] = status
-    if status == "одобрен":
-        sh_credit(shop, dep["user_id"], dep["amount"])
-
-
-def sh_receipt(message: Message):
-    if message.photo:
-        return {"kind": "photo", "file_id": message.photo[-1].file_id}
-    if message.document:
-        return {"kind": "document", "file_id": message.document.file_id}
-    if message.text:
-        return {"kind": "text", "text": message.text.strip()[:1000]}
-    return None
-
-
-def sh_pkg_photo(p: dict, k: dict):
-    """Фото пакета; если его нет — фото товара."""
-    return k.get("photo") or p.get("photo")
-
-
-def sh_pkg_text(p: dict, k: dict) -> str:
-    caption = p.get("caption") or ""
-    body = f"{k['title']}\nЦена: {sh_both(k['price'])}"
-    return f"{caption}\n\n{body}" if caption else body
-
-
-async def sh_show(bot: Bot, chat_id: int, text: str, kb, photo=None, screen=None):
-    """Показывает экран клиента в ОДНОМ сообщении: редактирует текущее.
-    Новое сообщение создаётся, только если тип экрана сменился (текст ⇄ фото), старое удаляется."""
-    text = (text or "—")[:1000] if photo else (text or "—")[:4000]
-    if screen:
-        sid, was_photo = screen
-        try:
-            if photo and was_photo:
-                await bot.edit_message_media(
-                    chat_id=chat_id, message_id=sid,
-                    media=InputMediaPhoto(media=photo, caption=text), reply_markup=kb,
-                )
-                return screen
-            if not photo and not was_photo:
-                await bot.edit_message_text(text=text, chat_id=chat_id, message_id=sid, reply_markup=kb)
-                return screen
-        except TelegramBadRequest as e:
-            if "not modified" in str(e).lower():
-                return screen
-            sh_log.warning("Не удалось отредактировать экран: %s", e)
-        try:
-            await bot.delete_message(chat_id, sid)
-        except Exception:
-            pass
-    if photo:
-        m = await bot.send_photo(chat_id, photo=photo, caption=text, reply_markup=kb)
-        return (m.message_id, True)
-    m = await bot.send_message(chat_id, text, reply_markup=kb)
-    return (m.message_id, False)
-
-
-async def sh_client_update(bot: Bot, rec: dict, text: str, kb=None):
-    """Меняет то же сообщение, на котором клиент оформлял покупку (фото с подписью или текст).
-    Если сообщение недоступно — отправляет новое."""
-    uid = rec["user_id"]
-    scr = rec.get("screen")
-    if scr:
-        mid, is_photo = scr
-        try:
-            if is_photo:
-                await bot.edit_message_caption(chat_id=uid, message_id=mid, caption=text[:1024], reply_markup=kb)
-            else:
-                await bot.edit_message_text(text=text[:4000], chat_id=uid, message_id=mid, reply_markup=kb)
-            return
-        except TelegramBadRequest as e:
-            if "not modified" in str(e).lower():
-                return
-            sh_log.warning("Не удалось изменить сообщение клиента %s: %s", uid, e)
-        except Exception:
-            sh_log.exception("Не удалось изменить сообщение клиента %s", uid)
-    await bot.send_message(uid, text, reply_markup=kb)
-
-
-def sh_btn(text: str, data: str | None = None, url: str | None = None,
-           style: str | None = None) -> InlineKeyboardButton:
-    kw = dict(text=text, callback_data=data, url=url)
-    if style:
-        try:
-            return InlineKeyboardButton(**kw, style=style)
-        except Exception:
-            pass
-    return InlineKeyboardButton(**kw)
-
-
-def sh_style_rows(cb_prefix: str):
-    """Строки выбора цвета кнопки: cb_prefix + none|primary|success|danger."""
-    return [
-        [sh_btn("Без цвета", f"{cb_prefix}none")],
-        [sh_btn("🔵 Синий", f"{cb_prefix}primary")],
-        [sh_btn("🟢 Зелёный", f"{cb_prefix}success")],
-        [sh_btn("🔴 Красный", f"{cb_prefix}danger")],
-    ]
-
-
-def sh_kb(rows) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(inline_keyboard=rows)
-
-
-def sh_back_menu_kb():
-    return sh_kb([[sh_btn("⬅️ В меню", "menu")]])
-
-
-def sh_support_kb():
-    return sh_kb([
-        [sh_btn("💬 Поддержка", url=SH_SUPPORT_URL)],
-        [sh_btn("⬅️ В меню", "menu")],
-    ])
-
-
-def sh_main_menu(shop: SHShop):
-    rows = [[sh_btn(p["title"], f"prod:{pid}", style=p.get("style"))]
-            for pid, p in shop.db["products"].items() if p["active"]]
-    rows.append([sh_btn("👤 Профиль", "profile")])
-    return sh_kb(rows)
-
-
-def sh_product_list_kb(p: dict, pid: str):
-    rows = [[sh_btn(f"{k['title']} — {sh_money(k['price'])}", f"pkg:{pid}:{kid}")]
-            for kid, k in p["packages"].items() if k["active"]]
-    rows.append([sh_btn("⬅️ В меню", "menu")])
-    return sh_kb(rows)
-
-
-def sh_package_kb(pid: str, kid: str):
-    return sh_kb([
-        [sh_btn("🟢 Купить", f"buy:{pid}:{kid}")],
-        [sh_btn("⬅️ Назад", f"prod:{pid}")],
-    ])
-
-
-def sh_back_pkg_kb(pid: str, kid: str):
-    return sh_kb([[sh_btn("⬅️ Назад", f"pkg:{pid}:{kid}")]])
-
-
-def sh_pay_text(p: dict, k: dict) -> str:
-    caption = p.get("caption") or ""
-    body = (
-        f"{k['title']}\n"
-        f"Цена: {sh_both(k['price'])}\n{sh_rate_line()}\n\n"
-        f"Реквизиты:\n{SH_PAYMENT_INFO}\n\n"
-        "После оплаты отправьте, пожалуйста, чек (фото, файл или текст)."
-    )
-    return f"{caption}\n\n{body}" if caption else body
-
-
-def sh_confirm_view(shop: SHShop, uid: int, pid: str, kid: str):
-    p = shop.db["products"][pid]
-    k = p["packages"][kid]
-    bal = sh_client_balance(shop, uid)
-    text = (
-        f"{k['title']}\n"
-        f"Цена: {sh_both(k['price'])}\n"
-        f"Ваш баланс: {sh_money(bal)}\n"
-        f"PUBG ID: {sh_client_pubg(shop, uid)}\n\n"
-        "Подтвердите покупку."
-    )
-    if bal >= k["price"]:
-        kb = sh_kb([
-            [sh_btn("✅ Подтвердить покупку", f"cbuy:{pid}:{kid}")],
-            [sh_btn("⬅️ Назад", f"pkg:{pid}:{kid}")],
-        ])
-    else:
-        text += f"\n\n❗ Недостаточно средств. Не хватает {sh_money(k['price'] - bal)}."
-        kb = sh_kb([
-            [sh_btn("💰 Пополнить баланс", "topup")],
-            [sh_btn("⬅️ Назад", f"pkg:{pid}:{kid}")],
-        ])
-    return text, kb
-
-
-def sh_profile_text(shop: SHShop, user) -> str:
-    return (
-        f"👤 Ваш профиль\n\n"
-        f"ID игры (PUBG): {sh_client_pubg(shop, user.id) or 'не указан'}\n"
-        f"Покупок: {sh_purchases_count(shop, user.id)}\n"
-        f"Баланс: {sh_money(sh_client_balance(shop, user.id))}"
-    )
-
-
-def sh_profile_kb():
-    return sh_kb([
-        [sh_btn("💰 Пополнить баланс", "topup")],
-        [sh_btn("✏️ Изменить PUBG ID", "setid")],
-        [sh_btn("⬅️ В меню", "menu")],
-    ])
-
-
-def sh_topup_kb(shop: SHShop):
-    amounts = shop.db["topup_amounts"]
-    rows = [[sh_btn(sh_money(a), f"topup:{a}") for a in amounts[i:i + 2]]
-            for i in range(0, len(amounts), 2)]
-    rows.append([sh_btn("⬅️ Назад", "profile")])
-    return sh_kb(rows)
-
-
-def sh_order_admin_kb(oid: int):
-    return sh_kb([
-        [sh_btn("✅ Успешно", f"ord:ok:{oid}")],
-        [sh_btn("❌ Отменено", f"ord:no:{oid}")],
-    ])
-
-
-def sh_deposit_admin_kb(did: int):
-    return sh_kb([
-        [sh_btn("✅ Одобрить", f"dep:ok:{did}")],
-        [sh_btn("❌ Отклонить", f"dep:no:{did}")],
-    ])
-
-
-def sh_order_admin_text(o: dict) -> str:
-    how = "с баланса" if o.get("paid_from", "balance") == "balance" else "по чеку"
-    return (
-        f"🆕 Заказ #{o['id']} ({how})\n"
-        f"🎮 {o['product']} — {o['package']}\n"
-        f"💰 Сумма: {sh_money(o['price'])}\n"
-        f"PUBG ID: {o['pubg_id']}\n"
-        f"Клиент: {o['name']} @{o['username'] or '—'} ({o['user_id']})"
-    )
-
-
-def sh_deposit_admin_text(d: dict) -> str:
-    return (
-        f"💳 Пополнение #{d['id']}\n"
-        f"Сумма: {sh_money(d['amount'])}\n"
-        f"PUBG ID: {d['pubg_id'] or '—'}\n"
-        f"Клиент: {d['name']} @{d['username'] or '—'} ({d['user_id']})"
-    )
-
-
-def sh_admin_menu(shop: SHShop):
-    rows = [[sh_btn(f"✏️ {p['title']}", f"adm:p:{pid}")]
-            for pid, p in shop.db["products"].items()]
-    rows.append([sh_btn("➕ Добавить кнопку", "adm:newprod")])
-    rows.append([sh_btn("💳 Суммы пополнения", "adm:amounts")])
-    rows.append([sh_btn("💱 Курс рубля", "adm:rate")])
-    rows.append([sh_btn("⬅️ В меню", "menu")])
-    return sh_kb(rows)
-
-
-def sh_product_admin_text(p: dict) -> str:
-    status = "показан" if p["active"] else "скрыт"
-    pay = "с баланса" if p.get("pay", "balance") == "balance" else "по чеку"
-    return (
-        f"🛒 {p['title']}\n"
-        f"Статус: {status}\n"
-        f"Оплата: {pay}\n"
-        f"Фото товара: {'есть' if p.get('photo') else 'нет'}\n"
-        f"Надпись: {p.get('caption') or '—'}\n"
-        f"Пакетов: {len(p['packages'])}"
-    )
-
-
-def sh_product_admin_kb(pid: str, p: dict):
-    pay_label = "💳 Оплата: с баланса" if p.get("pay", "balance") == "balance" else "💳 Оплата: по чеку"
-    return sh_kb([
-        [sh_btn("✏️ Название", f"adm:rename:{pid}")],
-        [sh_btn("🖼 Фото товара", f"adm:photo:{pid}")],
-        [sh_btn("🗑 Убрать фото товара", f"adm:nophoto:{pid}")],
-        [sh_btn("📝 Надпись под фото", f"adm:caption:{pid}")],
-        [sh_btn(pay_label, f"adm:pay:{pid}")],
-        [sh_btn("🎨 Цвет кнопки", f"adm:color:{pid}")],
-        [sh_btn("👁 Показать / скрыть", f"adm:toggle:{pid}")],
-        [sh_btn("📦 Пакеты (UC, сумма и фото)", f"adm:pk:{pid}")],
-        [sh_btn("⬅️ Назад", "adm:menu")],
-    ])
-
-
-def sh_packages_admin_kb(pid: str, p: dict):
-    rows = [[sh_btn(f"{'' if k['active'] else '🚫 '}{k['title']} — {sh_money(k['price'])}",
-                    f"adm:k:{pid}:{kid}")]
-            for kid, k in p["packages"].items()]
-    rows.append([sh_btn("➕ Добавить пакет", f"adm:add:{pid}")])
-    rows.append([sh_btn("⬅️ Назад", f"adm:p:{pid}")])
-    return sh_kb(rows)
-
-
-def sh_package_admin_text(k: dict) -> str:
-    status = "показан" if k["active"] else "скрыт"
-    return (
-        f"📦 {k['title']}\n"
-        f"Цена: {sh_both(k['price'])}\n"
-        f"Фото пакета: {'есть' if k.get('photo') else 'нет (будет фото товара)'}\n"
-        f"Статус: {status}"
-    )
-
-
-def sh_package_admin_kb(pid: str, kid: str):
-    return sh_kb([
-        [sh_btn("✏️ Название", f"adm:krn:{pid}:{kid}")],
-        [sh_btn("💰 Цена", f"adm:kpr:{pid}:{kid}")],
-        [sh_btn("🖼 Фото пакета", f"adm:kphoto:{pid}:{kid}")],
-        [sh_btn("🗑 Убрать фото пакета", f"adm:knophoto:{pid}:{kid}")],
-        [sh_btn("👁 Показать / скрыть", f"adm:ktg:{pid}:{kid}")],
-        [sh_btn("🗑 Удалить пакет", f"adm:kdel:{pid}:{kid}")],
-        [sh_btn("⬅️ Назад", f"adm:pk:{pid}")],
-    ])
-
-
-async def sh_admin_result(message: Message, shop: SHShop, ok: bool):
-    status = "✅ Сохранено" if ok else "❌ Не удалось сохранить"
-    await message.answer(f"{status}\n\n⚙️ Админ-панель", reply_markup=sh_admin_menu(shop))
-
-
-async def sh_notify_admins(bot: Bot, text: str, kb, receipt=None):
-    for aid in SH_ADMIN_IDS:
-        try:
-            if receipt is None:
-                await bot.send_message(aid, text, reply_markup=kb)
-            elif receipt["kind"] == "photo":
-                await bot.send_photo(aid, photo=receipt["file_id"], caption=text[:1000], reply_markup=kb)
-            elif receipt["kind"] == "document":
-                await bot.send_document(aid, document=receipt["file_id"], caption=text[:1000], reply_markup=kb)
-            else:
-                await bot.send_message(aid, f"{text}\n\nЧек (текст):\n{receipt['text']}", reply_markup=kb)
-        except Exception:
-            sh_log.exception("Не удалось отправить уведомление админу %s", aid)
-
-
-async def sh_create_receipt_order(shop: SHShop, user, pubg: str, draft: dict, screen):
-    p = shop.db["products"][draft["pid"]]
-    k = p["packages"][draft["kid"]]
-    holder = {}
-
-    def add():
-        sh_save_pubg(shop, user, pubg)
-        order = {
-            "id": sh_next_id(shop.db["orders"]),
-            "user_id": user.id,
-            "username": user.username or "",
-            "name": user.full_name,
-            "pubg_id": pubg,
-            "product": p["title"],
-            "package": k["title"],
-            "price": k["price"],
-            "paid_from": "receipt",
-            "receipt": draft["receipt"],
-            "screen": list(screen) if screen else None,   # сообщение клиента, которое потом обновим
-            "status": "проверяется",
-            "created_at": sh_now(),
-        }
-        shop.db["orders"].append(order)
-        holder["order"] = order
-
-    if not await sh_mutate(shop, f"Receipt order from {user.id}", add):
-        return None
-    return holder["order"]
-
-
-# ---------- Команды и кнопки клиента ----------
-
-@sh_dp.message(CommandStart())
-async def sh_start(message: Message):
-    """/start: убирает сообщение /start и прошлое меню, затем показывает новое меню."""
-    shop = SH_SHOP
-    if shop is None:
-        return
-    uid = message.from_user.id
-    chat_id = message.chat.id
-    old = sh_state(uid).get("screen")
-    sh_reset(uid)
-    try:
-        await message.delete()
-    except Exception as e:
-        sh_log.warning("Не удалось удалить /start: %s", e)
-    if old:
-        try:
-            await message.bot.delete_message(chat_id, old[0])
-        except Exception as e:
-            sh_log.warning("Не удалось удалить прошлое меню: %s", e)
-    sh_state(uid)["screen"] = await sh_show(message.bot, chat_id, SH_MAIN_TEXT, sh_main_menu(shop))
-
-
-@sh_dp.callback_query()
-async def sh_on_callback(call: CallbackQuery):
-    await call.answer()
-    shop = SH_SHOP
-    if shop is None or call.message is None:
-        return
-    bot = call.bot
-    user = call.from_user
-    uid = user.id
-    msg = call.message
-    chat_id = msg.chat.id
-    data = call.data or ""
-    parts = data.split(":")
-    head = parts[0]
-
-    async def go(body, kb, photo=None):
-        """Показывает экран клиента в том же сообщении, где нажата кнопка."""
-        st = sh_state(uid)
-        st["screen"] = await sh_show(bot, chat_id, body, kb, photo,
-                                     screen=(msg.message_id, bool(getattr(msg, "photo", None))))
-
-    # ----- Общее -----
-    if data == "menu":
-        sh_reset(uid)
-        await go(SH_MAIN_TEXT, sh_main_menu(shop))
-
-    elif data == "profile":
-        if sh_is_admin(uid):
-            sh_reset(uid)
-            await msg.edit_text("⚙️ Админ-панель", reply_markup=sh_admin_menu(shop))
-        else:
-            sh_client_rec(shop, user)
-            sh_reset(uid)
-            await go(sh_profile_text(shop, user), sh_profile_kb())
-
-    elif data == "setid":
-        sh_reset(uid)
-        sh_state(uid)["mode"] = "set_id"
-        await go("Введите ваш PUBG Mobile ID (только цифры):",
-                 sh_kb([[sh_btn("⬅️ Назад", "profile")]]))
-
-    # ----- Пополнение баланса -----
-    elif data == "topup":
-        sh_reset(uid)
-        await go("💰 Выберите сумму пополнения:", sh_topup_kb(shop))
-
-    elif head == "topup":
-        amount = float(parts[1])
-        sh_reset(uid)
-        sh_state(uid).update(mode="dep_receipt", amount=amount)
-        await go(
-            f"💳 Пополнение баланса на {sh_money(amount)}\n\n"
-            f"Реквизиты:\n{SH_PAYMENT_INFO}\n\n"
-            "После оплаты отправьте, пожалуйста, чек (фото, файл или текст).",
-            sh_kb([[sh_btn("⬅️ Назад", "topup")]]),
-        )
-
-    # ----- Товары и пакеты -----
-    elif head == "prod":
-        pid = parts[1]
-        p = shop.db["products"].get(pid)
-        if not p or not p["active"]:
-            await go("Этот товар сейчас недоступен.", sh_back_menu_kb())
-            return
-        body = "Выберите пакет:" if p["packages"] else "Пакетов пока нет."
-        photo = p.get("photo")
-        text = f"{p['caption']}\n\n{body}" if p.get("caption") else body
-        await go(text, sh_product_list_kb(p, pid), photo)
-
-    elif head == "pkg":
-        pid, kid = parts[1], parts[2]
-        p = shop.db["products"].get(pid)
-        k = p["packages"].get(kid) if p else None
-        if not k or not k["active"] or not p["active"]:
-            await go("Этот пакет сейчас недоступен.", sh_back_menu_kb())
-            return
-        await go(sh_pkg_text(p, k), sh_package_kb(pid, kid), sh_pkg_photo(p, k))
-
-    # ----- Покупка -----
-    elif head == "buy":
-        pid, kid = parts[1], parts[2]
-        p = shop.db["products"].get(pid)
-        k = p["packages"].get(kid) if p else None
-        if not k or not k["active"] or not p["active"]:
-            await go("Этот пакет сейчас недоступен.", sh_back_menu_kb())
-            return
-        if k["price"] <= 0:
-            await go("Цена на этот пакет пока не задана.", sh_back_menu_kb())
-            return
-
-        sh_reset(uid)
-        st = sh_state(uid)
-        st["draft"] = {"pid": pid, "kid": kid}
-
-        if p.get("pay", "balance") == "receipt":
-            st["mode"] = "receipt_buy"
-            await go(sh_pay_text(p, k), sh_back_pkg_kb(pid, kid), sh_pkg_photo(p, k))
-            return
-
-        # оплата с баланса
-        if not sh_client_pubg(shop, uid):
-            st["mode"] = "buy_id"
-            await go(f"{k['title']}\nЦена: {sh_both(k['price'])}\n\n"
-                     "Для покупки введите ваш PUBG Mobile ID (только цифры):",
-                     sh_back_pkg_kb(pid, kid), sh_pkg_photo(p, k))
-            return
-        text, kb = sh_confirm_view(shop, uid, pid, kid)
-        await go(text, kb, sh_pkg_photo(p, k))
-
-    elif head == "cbuy":
-        pid, kid = parts[1], parts[2]
-        p = shop.db["products"].get(pid)
-        k = p["packages"].get(kid) if p else None
-        if not k or not k["active"] or k["price"] <= 0:
-            await go("Этот пакет сейчас недоступен.", sh_back_menu_kb())
-            return
-        if not sh_client_pubg(shop, uid):
-            await go("Сначала укажите PUBG ID в профиле.", sh_profile_kb())
-            return
-        price = k["price"]
-        if sh_client_balance(shop, uid) < price:
-            await go("❗ Недостаточно средств на балансе.",
-                     sh_kb([[sh_btn("💰 Пополнить баланс", "topup")]]))
-            return
-
-        holder = {}
-        screen = (msg.message_id, bool(getattr(msg, "photo", None)))
-
-        def place():
-            c = shop.db["clients"][str(uid)]
-            c["balance"] = round(c["balance"] - price, 2)
-            order = {
-                "id": sh_next_id(shop.db["orders"]),
-                "user_id": uid,
-                "username": user.username or "",
-                "name": user.full_name,
-                "pubg_id": c["pubg_id"],
-                "product": p["title"],
-                "package": k["title"],
-                "price": price,
-                "paid_from": "balance",
-                "screen": list(screen),
-                "status": "в обработке",
-                "created_at": sh_now(),
-            }
-            shop.db["orders"].append(order)
-            holder["order"] = order
-
-        if not await sh_mutate(shop, f"Purchase from {uid}", place):
-            await go("⚠️ Не удалось оформить заказ. Попробуйте позже.", sh_back_menu_kb())
-            return
-
-        order = holder["order"]
-        sh_reset(uid)
-        await go(
-            f"✅ Ваша заявка на {k['title']} на сумму {sh_money(price)} принята.\n"
-            f"Заказ #{order['id']}\n\n"
-            "UC на вашем игровом аккаунте будут зачислены в течение 10–20 минут.\n"
-            "Спасибо за покупку!",
-            sh_support_kb(), sh_pkg_photo(p, k),
-        )
-        await sh_notify_admins(bot, sh_order_admin_text(order), sh_order_admin_kb(order["id"]))
-
-    # ----- Решения админа: заказы -----
-    elif head == "ord":
-        if not sh_is_admin(uid):
-            return
-        action, oid = parts[1], int(parts[2])
-        order = sh_find(shop.db["orders"], oid)
-        if not order or order["status"] not in SH_PENDING:
-            await msg.answer(f"Заказ #{oid} уже обработан или не найден.")
-            return
-        ok_action = action == "ok"
-        new_status = "успешно" if ok_action else "отменено"
-        refund = (not ok_action) and order.get("paid_from", "balance") == "balance"
-        if not await sh_mutate(shop, f"Order #{oid} {new_status}",
-                               lambda: sh_set_order_status(shop, oid, new_status, refund)):
-            await msg.answer("❌ Не удалось сохранить статус. Попробуйте ещё раз.")
-            return
-
-        await msg.edit_reply_markup(reply_markup=None)
-        await msg.answer(f"{'✅' if ok_action else '❌'} Заказ #{oid} — {new_status}.")
-
-        if ok_action:
-            client_text = (
-                "✅ Ваш платёж успешно обработан!\n"
-                f"{order['product']} — {order['package']}\n"
-                f"Сумма: {sh_money(order['price'])}\n\n"
-                "Ваши UC будут начислены в течение 10–20 минут. Проверьте в игре.\n\n"
-                f"По техническим вопросам напишите в поддержку: {SH_SUPPORT_URL}"
-            )
-        elif refund:
-            client_text = (
-                f"❌ Заказ #{oid} отменён.\n"
-                f"Сумма {sh_money(order['price'])} возвращена на ваш баланс.\n\n"
-                f"Если вопрос остался, напишите в поддержку: {SH_SUPPORT_URL}"
-            )
-        else:
-            client_text = (
-                f"❌ Ваша оплата не подтверждена. Заказ #{oid} отменён.\n\n"
-                f"Если вопрос остался, напишите в поддержку: {SH_SUPPORT_URL}"
-            )
-        try:
-            await sh_client_update(bot, order, client_text, sh_support_kb())
-        except Exception:
-            sh_log.exception("Не удалось написать клиенту %s", order["user_id"])
-
-    # ----- Решения админа: пополнения -----
-    elif head == "dep":
-        if not sh_is_admin(uid):
-            return
-        action, did = parts[1], int(parts[2])
-        dep = sh_find(shop.db["deposits"], did)
-        if not dep or dep["status"] != "проверяется":
-            await msg.answer(f"Пополнение #{did} уже обработано или не найдено.")
-            return
-        ok_action = action == "ok"
-        new_status = "одобрен" if ok_action else "отклонён"
-        if not await sh_mutate(shop, f"Deposit #{did} {new_status}",
-                               lambda: sh_set_deposit_status(shop, did, new_status)):
-            await msg.answer("❌ Не удалось сохранить статус. Попробуйте ещё раз.")
-            return
-
-        await msg.edit_reply_markup(reply_markup=None)
-        await msg.answer(f"{'✅' if ok_action else '❌'} Пополнение #{did} — {new_status}.")
-
-        if ok_action:
-            client_text = (
-                f"✅ Ваша оплата успешно обработана!\n"
-                f"Баланс пополнен на {sh_money(dep['amount'])}.\n"
-                f"Текущий баланс: {sh_money(sh_client_balance(shop, dep['user_id']))}"
-            )
-        else:
-            client_text = (
-                "❌ Пополнение не подтверждено. Проверьте чек и попробуйте снова.\n\n"
-                f"Если вопрос остался, напишите в поддержку: {SH_SUPPORT_URL}"
-            )
-        try:
-            await sh_client_update(bot, dep, client_text, sh_support_kb())
-        except Exception:
-            sh_log.exception("Не удалось написать клиенту %s", dep["user_id"])
-
-    # ----- Админ-панель -----
-    elif head == "adm":
-        if not sh_is_admin(uid):
-            return
-        act = parts[1]
-
-        if act == "menu":
-            sh_reset(uid)
-            await msg.edit_text("⚙️ Админ-панель", reply_markup=sh_admin_menu(shop))
-            return
-
-        if act == "amounts":
-            sh_reset(uid)
-            sh_state(uid)["mode"] = "set_amounts"
-            current = ", ".join(f"{a:g}" for a in shop.db["topup_amounts"])
-            await msg.answer(
-                f"Введите суммы пополнения через запятую.\nСейчас: {current}\nНапример: 5,10,20,50.5"
-            )
-            return
-
-        if act == "rate":
-            sh_reset(uid)
-            sh_state(uid)["mode"] = "set_rate"
-            await msg.answer(f"Введите курс: сколько сомони стоит 1 ₽.\nСейчас: 1 ₽ = {sh_rate():.4f} {SH_CURRENCY}\nНапример: 0.1140")
-            return
-
-        if act == "newprod":
-            sh_reset(uid)
-            sh_state(uid)["mode"] = "newprod_title"
-            await msg.answer("Введите название новой кнопки (например: Купить UC):")
-            return
-
-        if act == "nstyle":
-            ns = sh_state(uid)
-            if ns.get("mode") != "newprod_style":
-                await msg.edit_text("Сессия устарела. Начните заново.", reply_markup=sh_admin_menu(shop))
-                return
-            style = None if parts[2] == "none" else parts[2]
-            title = ns["new_title"]
-            sh_reset(uid)
-            new_pid = secrets.token_hex(3)
-            prod = sh_prod(title, pay="receipt", packages={})
-            prod["style"] = style
-            ok = await sh_mutate(shop, f"add product {new_pid}",
-                                 lambda: shop.db["products"].update({new_pid: prod}))
-            await sh_admin_result(msg, shop, ok)
-            return
-
-        pid = parts[2]
-        p = shop.db["products"].get(pid)
-        if not p:
-            await msg.edit_text("Товар не найден.", reply_markup=sh_admin_menu(shop))
-            return
-
-        def set_mode(mode: str, **extra):
-            sh_reset(uid)
-            sh_state(uid).update(mode=mode, pid=pid, **extra)
-
-        if act == "p":
-            await msg.edit_text(sh_product_admin_text(p), reply_markup=sh_product_admin_kb(pid, p))
-
-        elif act == "rename":
-            set_mode("rename_prod")
-            await msg.answer("Введите новое название товара:")
-
-        elif act == "photo":
-            set_mode("set_photo")
-            await msg.answer("Отправьте фото для товара (одним сообщением):")
-
-        elif act == "caption":
-            set_mode("set_caption")
-            await msg.answer("Введите надпись, которая будет под фото:")
-
-        elif act == "nophoto":
-            await sh_mutate(shop, f"remove photo {pid}",
-                            lambda: shop.db["products"][pid].update(photo=None))
-            p = shop.db["products"][pid]
-            await msg.edit_text(sh_product_admin_text(p), reply_markup=sh_product_admin_kb(pid, p))
-
-        elif act == "pay":
-            new = "receipt" if p.get("pay", "balance") == "balance" else "balance"
-            ok = await sh_mutate(shop, f"pay mode {pid}",
-                                 lambda: shop.db["products"][pid].update(pay=new))
-            p = shop.db["products"][pid]
-            note = "" if ok else "\n❌ Не сохранено"
-            await msg.edit_text(sh_product_admin_text(p) + note, reply_markup=sh_product_admin_kb(pid, p))
-
-        elif act == "color":
-            await msg.edit_text(f"🎨 Цвет кнопки: {p['title']}",
-                                reply_markup=sh_kb(sh_style_rows(f"adm:setc:{pid}:") +
-                                                   [[sh_btn("⬅️ Назад", f"adm:p:{pid}")]]))
-
-        elif act == "setc":
-            style = None if parts[3] == "none" else parts[3]
-            await sh_mutate(shop, f"button color {pid}",
-                            lambda: shop.db["products"][pid].update(style=style))
-            p = shop.db["products"][pid]
-            await msg.edit_text(sh_product_admin_text(p), reply_markup=sh_product_admin_kb(pid, p))
-
-        elif act == "toggle":
-            new = not p["active"]
-            ok = await sh_mutate(shop, f"toggle {pid}",
-                                 lambda: shop.db["products"][pid].update(active=new))
-            p = shop.db["products"][pid]
-            note = "" if ok else "\n❌ Не сохранено"
-            await msg.edit_text(sh_product_admin_text(p) + note, reply_markup=sh_product_admin_kb(pid, p))
-
-        elif act == "pk":
-            await msg.edit_text(f"📦 Пакеты: {p['title']}", reply_markup=sh_packages_admin_kb(pid, p))
-
-        elif act == "add":
-            set_mode("add_title")
-            await msg.answer("Введите название пакета (например: 60 UC):")
-
-        elif act == "k":
-            kid = parts[3]
-            k = p["packages"].get(kid)
-            if not k:
-                await msg.edit_text("Пакет не найден.", reply_markup=sh_packages_admin_kb(pid, p))
-                return
-            await msg.edit_text(sh_package_admin_text(k), reply_markup=sh_package_admin_kb(pid, kid))
-
-        elif act in ("krn", "kpr"):
-            kid = parts[3]
-            set_mode("rename_pkg" if act == "krn" else "price_pkg", kid=kid)
-            await msg.answer("Введите новое название пакета:" if act == "krn"
-                             else "Введите новую цену (например: 9.50):")
-
-        elif act == "kphoto":
-            kid = parts[3]
-            set_mode("set_pkg_photo", kid=kid)
-            await msg.answer("Отправьте фото для этого пакета (одним сообщением):")
-
-        elif act == "knophoto":
-            kid = parts[3]
-            await sh_mutate(shop, f"remove package photo {pid}/{kid}",
-                            lambda: shop.db["products"][pid]["packages"][kid].update(photo=None))
-            k = shop.db["products"][pid]["packages"][kid]
-            await msg.edit_text(sh_package_admin_text(k), reply_markup=sh_package_admin_kb(pid, kid))
-
-        elif act == "ktg":
-            kid = parts[3]
-            new = not p["packages"][kid]["active"]
-            await sh_mutate(shop, f"toggle package {pid}/{kid}",
-                            lambda: shop.db["products"][pid]["packages"][kid].update(active=new))
-            k = shop.db["products"][pid]["packages"][kid]
-            await msg.edit_text(sh_package_admin_text(k), reply_markup=sh_package_admin_kb(pid, kid))
-
-        elif act == "kdel":
-            kid = parts[3]
-            ok = await sh_mutate(shop, f"delete package {pid}/{kid}",
-                                 lambda: shop.db["products"][pid]["packages"].pop(kid))
-            p = shop.db["products"][pid]
-            status = "🗑 Пакет удалён" if ok else "❌ Не удалось удалить"
-            await msg.edit_text(f"{status}\n\n📦 Пакеты: {p['title']}",
-                                reply_markup=sh_packages_admin_kb(pid, p))
-
-
-# ---------- Ввод текста, фото и чеков ----------
-
-@sh_dp.message()
-async def sh_on_message(message: Message):
-    shop = SH_SHOP
-    if shop is None or message.from_user is None:
-        return
-    uid = message.from_user.id
-    st = sh_state(uid)
-    mode = st.get("mode")
-    if not mode:
-        return
-    user = message.from_user
-    bot = message.bot
-    chat_id = message.chat.id
-    text = (message.text or "").strip()
-
-    async def go(body, kb, photo=None):
-        st["screen"] = await sh_show(bot, chat_id, body, kb, photo, screen=st.get("screen"))
-
-    async def delete_input():
-        try:
-            await message.delete()
-        except Exception:
-            pass
-
-    # ----- Клиент -----
-    if mode in SH_CLIENT_MODES:
-
-        if mode == "dep_receipt":
-            receipt = sh_receipt(message)
-            if not receipt:
-                await message.answer("Отправьте, пожалуйста, чек: фото, файл или текст.")
-                return
-            c = sh_client_rec(shop, user)
-            screen = st.get("screen")
-            dep = {
-                "id": sh_next_id(shop.db["deposits"]),
-                "user_id": uid,
-                "username": user.username or "",
-                "name": user.full_name,
-                "pubg_id": c.get("pubg_id", ""),
-                "amount": st["amount"],
-                "receipt": receipt,
-                "screen": list(screen) if screen else None,
-                "status": "проверяется",
-                "created_at": sh_now(),
-            }
-            shop.db["deposits"].append(dep)
-            if not await shop.persist(f"Deposit #{dep['id']} from {uid}"):
-                shop.db["deposits"].pop()
-                await message.answer("⚠️ Не удалось сохранить чек. Попробуйте позже.")
-                return
-            sh_reset(uid)
-            st = sh_state(uid)
-            st["screen"] = screen
-            await delete_input()
-            await go("⏳ Ваша оплата проверяется. После одобрения сумма появится на вашем балансе "
-                     "(это сообщение обновится).", sh_back_menu_kb())
-            await sh_notify_admins(bot, sh_deposit_admin_text(dep), sh_deposit_admin_kb(dep["id"]),
-                                   receipt=receipt)
-            return
-
-        if mode == "receipt_buy":
-            receipt = sh_receipt(message)
-            if not receipt:
-                await message.answer("Отправьте, пожалуйста, чек: фото, файл или текст.")
-                return
-            draft = st["draft"]
-            draft["receipt"] = receipt
-            st["mode"] = "receipt_id"
-            p = shop.db["products"][draft["pid"]]
-            k = p["packages"][draft["kid"]]
-            await delete_input()
-            await go(f"{k['title']}\nЦена: {sh_both(k['price'])}\n\n"
-                     "✅ Чек получен.\nТеперь введите ваш PUBG Mobile ID (только цифры):",
-                     sh_back_pkg_kb(draft["pid"], draft["kid"]), sh_pkg_photo(p, k))
-            return
-
-        if mode in ("set_id", "buy_id", "receipt_id"):
-            if not sh_valid_pubg(text):
-                await message.answer("Некорректный ID. Введите только цифры:")
-                return
-            await delete_input()
-            await sh_mutate(shop, f"PUBG ID for {uid}", lambda: sh_save_pubg(shop, user, text))
-
-            if mode == "set_id":
-                sh_reset(uid)
-                st = sh_state(uid)
-                await go(sh_profile_text(shop, user), sh_profile_kb())
-                return
-
-            draft = st.get("draft")
-            if not draft:
-                sh_reset(uid)
-                st = sh_state(uid)
-                await go(SH_MAIN_TEXT, sh_main_menu(shop))
-                return
-            p = shop.db["products"][draft["pid"]]
-            k = p["packages"][draft["kid"]]
-
-            if mode == "buy_id":
-                st.pop("mode", None)
-                body, kb = sh_confirm_view(shop, uid, draft["pid"], draft["kid"])
-                await go(body, kb, sh_pkg_photo(p, k))
-                return
-
-            # receipt_id — заявка по чеку; это же сообщение потом сменится на «успешно»
-            screen = st.get("screen")
-            order = await sh_create_receipt_order(shop, user, text, draft, screen)
-            if order is None:
-                await go("⚠️ Не удалось сохранить заказ. Попробуйте позже.", sh_back_menu_kb(),
-                         sh_pkg_photo(p, k))
-                return
-            sh_reset(uid)
-            st = sh_state(uid)
-            st["screen"] = screen
-            await go(
-                f"{k['title']}\nЦена: {sh_both(k['price'])}\n\n"
-                f"⏳ Ваша оплата проверяется. Заявка #{order['id']}.\n"
-                "После одобрения это сообщение обновится.",
-                sh_support_kb(), sh_pkg_photo(p, k),
-            )
-            await sh_notify_admins(bot, sh_order_admin_text(order), sh_order_admin_kb(order["id"]),
-                                   receipt=order["receipt"])
-            return
-
-    # ----- Админ -----
-    if not sh_is_admin(uid):
-        return
-
-    pid = st.get("pid")
-
-    if mode in ("set_photo", "set_pkg_photo"):
-        if not message.photo:
-            await message.answer("Отправьте, пожалуйста, именно фото.")
-            return
-        file_id = message.photo[-1].file_id
-        kid = st.get("kid")
-        sh_reset(uid)
-        if mode == "set_photo":
-            ok = await sh_mutate(shop, "product photo",
-                                 lambda: shop.db["products"][pid].update(photo=file_id))
-        else:
-            ok = await sh_mutate(shop, f"package photo {pid}/{kid}",
-                                 lambda: shop.db["products"][pid]["packages"][kid].update(photo=file_id))
-        await sh_admin_result(message, shop, ok)
-        return
-
-    if not message.text:
-        return
-
-    if mode == "newprod_title":
-        if not text:
-            await message.answer("Введите название кнопки текстом:")
-            return
-        st["new_title"] = text[:64]
-        st["mode"] = "newprod_style"
-        await message.answer("Выберите цвет кнопки:", reply_markup=sh_kb(sh_style_rows("adm:nstyle:")))
-
-    elif mode == "newprod_style":
-        await message.answer("Выберите цвет кнопкой выше.")
-
-    elif mode == "rename_prod":
-        sh_reset(uid)
-        ok = await sh_mutate(shop, "rename product",
-                             lambda: shop.db["products"][pid].update(title=text[:64]))
-        await sh_admin_result(message, shop, ok)
-
-    elif mode == "set_caption":
-        sh_reset(uid)
-        ok = await sh_mutate(shop, "product caption",
-                             lambda: shop.db["products"][pid].update(caption=text[:800]))
-        await sh_admin_result(message, shop, ok)
-
-    elif mode == "rename_pkg":
-        kid = st["kid"]
-        sh_reset(uid)
-        ok = await sh_mutate(shop, "rename package",
-                             lambda: shop.db["products"][pid]["packages"][kid].update(title=text[:64]))
-        await sh_admin_result(message, shop, ok)
-
-    elif mode == "price_pkg":
-        price = sh_parse_price(text)
-        if price is None:
-            await message.answer("Введите цену числом больше 0 (например: 9.50):")
-            return
-        kid = st["kid"]
-        sh_reset(uid)
-        ok = await sh_mutate(shop, "price package",
-                             lambda: shop.db["products"][pid]["packages"][kid].update(price=price))
-        await sh_admin_result(message, shop, ok)
-
-    elif mode == "add_title":
-        st["new_title"] = text[:64]
-        st["mode"] = "add_price"
-        await message.answer("Введите цену (например: 9.50):")
-
-    elif mode == "add_price":
-        price = sh_parse_price(text)
-        if price is None:
-            await message.answer("Введите цену числом больше 0 (например: 9.50):")
-            return
-        title = st["new_title"]
-        sh_reset(uid)
-        kid = secrets.token_hex(3)
-        ok = await sh_mutate(shop, f"add package {pid}",
-                             lambda: shop.db["products"][pid]["packages"].update({kid: sh_pkg(title, price)}))
-        await sh_admin_result(message, shop, ok)
-
-    elif mode == "set_rate":
-        try:
-            rate = float(text.replace(",", "."))
-        except ValueError:
-            rate = 0
-        if not math.isfinite(rate) or not (0 < rate < 100):
-            await message.answer("Введите курс числом, например: 0.1140")
-            return
-        sh_reset(uid)
-        ok = await sh_mutate(shop, "exchange rate",
-                             lambda: shop.db.__setitem__("rate", round(rate, 4)))
-        await sh_admin_result(message, shop, ok)
-
-    elif mode == "set_amounts":
-        amounts = []
-        for part in text.replace(" ", "").split(","):
-            if not part:
-                continue
-            v = sh_parse_price(part)
-            if v is None:
-                amounts = []
-                break
-            amounts.append(v)
-        if not amounts:
-            await message.answer("Введите суммы через запятую, например: 5,10,20,50.5")
-            return
-        amounts = sorted(set(amounts))
-        sh_reset(uid)
-        ok = await sh_mutate(shop, "topup amounts",
-                             lambda: shop.db.__setitem__("topup_amounts", amounts))
-        await sh_admin_result(message, shop, ok)
-
-
-# ---------- Запуск магазина (вызывается из main) ----------
-
-async def sh_load():
-    """Загружает базу из GitHub. Если не заданы токены — магазин не запускается, остальные боты работают."""
-    global SH_SHOP
+async def sh_load() -> bool:
+    """Загружает базу из GitHub. Без токенов магазин не запускается, остальные боты работают."""
+    global SH_DB, SH_STORAGE, SH_LOCK
     if not SH_TOKEN:
         logging.info("PUBG_BOT_TOKEN не задан — бот магазина не запущен")
         return False
     if not (SH_GH_TOKEN and SH_GH_REPO):
         logging.warning("Для магазина задайте GH_TOKEN и GH_REPO — бот магазина не запущен")
         return False
-    storage = SHStorage()
-    db = await storage.load()
-    SH_SHOP = SHShop(storage, db)
-    logging.info("Магазин: база загружена из %s", SH_GH_REPO)
+    SH_STORAGE = SHStorage()
+    SH_LOCK = asyncio.Lock()
+    SH_DB = await SH_STORAGE.load()
+    logging.info("Магазин BABY UC: база загружена из %s", SH_GH_REPO)
     return True
 
 
@@ -8737,6 +7574,531 @@ async def sh_setup_commands(bot: Bot):
         await bot.set_my_commands([BotCommand(command="start", description="🚀 Начать")])
     except Exception:
         pass
+
+
+# ---------- база: сохранение, счётчики, клиенты ----------
+
+async def sh_save(message: str) -> bool:
+    if SH_STORAGE is None:
+        return False
+    try:
+        await SH_STORAGE.save(SH_DB, message)
+        return True
+    except Exception:
+        sh_log.exception("Не удалось сохранить: %s", message)
+        return False
+
+
+async def sh_change(message: str, fn):
+    """Меняет базу под блокировкой и сохраняет в GitHub. Если сохранить не вышло — откатывает."""
+    if SH_LOCK is None:  # магазин не запущен
+        return False, None
+    async with SH_LOCK:
+        backup = copy.deepcopy(SH_DB)
+        try:
+            result = fn()
+        except Exception:
+            SH_DB.clear()
+            SH_DB.update(backup)
+            raise
+        if await sh_save(message):
+            return True, result
+        SH_DB.clear()
+        SH_DB.update(backup)
+        return False, None
+
+
+def sh_client(uid: int, name: str | None = None, username: str | None = None) -> dict:
+    rec = SH_DB["clients"].setdefault(str(uid), {
+        "uid": uid, "name": "", "username": "", "player_id": "", "balance": 0.0, "purchases": 0,
+    })
+    if name is not None:
+        rec["name"] = name
+    if username is not None:
+        rec["username"] = username
+    return rec
+
+
+def sh_nick_of(username, first: str = "", last: str = "") -> str:
+    if username:
+        return "@" + username
+    full = " ".join(x for x in (first, last) if x)
+    return full or "гость"
+
+
+def sh_money(x) -> str:
+    s = f"{float(x):.2f}"
+    if s.endswith(".00"):
+        s = s[:-3]
+    return f"{s} {SH_CURRENCY}"
+
+
+def sh_now() -> str:
+    return datetime.now().strftime("%d.%m.%Y %H:%M")
+
+
+# ---------- проверка входа из мини-приложения (Telegram initData) ----------
+
+def sh_check_init(init_data: str) -> dict | None:
+    """Проверяет подпись Telegram WebApp. Возвращает данные пользователя или None."""
+    if not init_data or not SH_TOKEN:
+        return None
+    try:
+        pairs = dict(urllib.parse.parse_qsl(init_data, keep_blank_values=True))
+    except Exception:
+        return None
+    got = pairs.pop("hash", "")
+    check = "\n".join(f"{k}={pairs[k]}" for k in sorted(pairs))
+    secret = hmac.new(b"WebAppData", SH_TOKEN.encode(), hashlib.sha256).digest()
+    calc = hmac.new(secret, check.encode(), hashlib.sha256).hexdigest()
+    if not got or not hmac.compare_digest(calc, got):
+        return None
+    try:
+        if time.time() - int(pairs.get("auth_date", "0")) > 86400:
+            return None
+        return json.loads(pairs.get("user", "{}"))
+    except Exception:
+        return None
+
+
+def sh_user_from_request(request) -> dict | None:
+    user = sh_check_init(request.headers.get("X-Init-Data", ""))
+    if not user or "id" not in user:
+        return None
+    return user
+
+
+def sh_json(data, status: int = 200):
+    resp = web.json_response(data, status=status)
+    resp.headers.update({
+        "Access-Control-Allow-Origin": "*",
+        "Access-Control-Allow-Headers": "X-Init-Data, Content-Type",
+        "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
+    })
+    return resp
+
+
+async def sh_options(request):
+    return sh_json({})
+
+
+def sh_is_admin(uid: int) -> bool:
+    return uid in SH_ADMIN_IDS
+
+
+# ---------- API для мини-приложения (отдельный адрес SHOP_API_URL) ----------
+
+async def api_shop_products(request):
+    items = [
+        {"id": p["id"], "name": p["name"], "cat": p["cat"], "price": p["price"],
+         "old": p.get("old", 0), "image": p.get("image", "")}
+        for p in SH_DB["products"].values() if p.get("active", True)
+    ]
+    return sh_json(items)
+
+
+async def api_shop_me(request):
+    user = sh_user_from_request(request)
+    if not user:
+        return sh_json({"error": "Откройте магазин в Telegram."}, 401)
+    uid = int(user["id"])
+    rec = sh_client(uid, name=sh_nick_of(user.get("username"), user.get("first_name", ""), user.get("last_name", "")),
+                    username=user.get("username") or "")
+    return sh_json({
+        "admin": sh_is_admin(uid), "balance": rec["balance"], "purchases": rec["purchases"],
+        "player_id": rec.get("player_id", ""), "name": rec.get("name", ""),
+    })
+
+
+async def api_shop_order(request):
+    user = sh_user_from_request(request)
+    if not user:
+        return sh_json({"error": "Откройте магазин в Telegram."}, 401)
+    try:
+        body = await request.json()
+    except Exception:
+        return sh_json({"error": "Неверный запрос."}, 400)
+    pid = str(body.get("id", ""))
+    player = str(body.get("player_id", "")).strip()
+    if not re.fullmatch(r"\d{5,12}", player):
+        return sh_json({"error": "Введите ID игрока: от 5 до 12 цифр."}, 400)
+    prod = SH_DB["products"].get(pid)
+    if not prod or not prod.get("active", True):
+        return sh_json({"error": "Товар не найден."}, 404)
+    price = float(prod["price"])
+    uid = int(user["id"])
+    nick = sh_nick_of(user.get("username"), user.get("first_name", ""), user.get("last_name", ""))
+
+    def apply():
+        rec = sh_client(uid, name=nick, username=user.get("username") or "")
+        if rec["balance"] + 1e-9 < price:
+            raise ValueError("Недостаточно средств. Пополните баланс.")
+        oid = SH_DB["next_id"]
+        SH_DB["next_id"] += 1
+        rec["balance"] = round(rec["balance"] - price, 2)
+        rec["purchases"] += 1
+        rec["player_id"] = player
+        order = {"id": oid, "uid": uid, "nick": nick, "name": prod["name"], "price": price,
+                 "player_id": player, "status": SH_PENDING_ORDER, "created_at": sh_now()}
+        SH_DB["orders"].insert(0, order)
+        return order, rec["balance"]
+
+    try:
+        ok, res = await sh_change(f"order #{uid} {pid}", apply)
+    except ValueError as e:
+        return sh_json({"error": str(e)}, 402)
+    if not ok:
+        return sh_json({"error": "Не удалось сохранить заказ. Попробуйте ещё раз."}, 500)
+    order, bal = res
+    await sh_send_admins(sh_order_admin_text(order), sh_order_kb(order["id"]))
+    await sh_send_client(uid, f"⏳ Заказ #{order['id']} принят: {order['name']}.\n"
+                              f"UC будут начислены в течение 10–20 минут.\n"
+                              f"Баланс: {sh_money(bal)}\n\nТехническим вопросам: {SH_SUPPORT_URL}")
+    return sh_json({"ok": True, "id": order["id"], "balance": bal})
+
+
+async def api_shop_topup(request):
+    user = sh_user_from_request(request)
+    if not user:
+        return sh_json({"error": "Откройте магазин в Telegram."}, 401)
+    try:
+        amount = round(float((await request.json()).get("amount")), 2)
+    except Exception:
+        return sh_json({"error": "Введите сумму от 10 TJS."}, 400)
+    if amount < 10 or amount > 100000:
+        return sh_json({"error": "Введите сумму от 10 TJS."}, 400)
+    uid = int(user["id"])
+    nick = sh_nick_of(user.get("username"), user.get("first_name", ""), user.get("last_name", ""))
+
+    def apply():
+        sh_client(uid, name=nick, username=user.get("username") or "")
+        did = SH_DB["next_id"]
+        SH_DB["next_id"] += 1
+        dep = {"id": did, "uid": uid, "nick": nick, "amount": amount,
+               "status": SH_PENDING_DEPOSIT, "created_at": sh_now()}
+        SH_DB["deposits"].insert(0, dep)
+        return dep
+
+    ok, dep = await sh_change(f"deposit #{uid} {amount}", apply)
+    if not ok:
+        return sh_json({"error": "Не удалось сохранить заявку. Попробуйте ещё раз."}, 500)
+    await sh_send_admins(sh_deposit_admin_text(dep), sh_deposit_kb(dep["id"]))
+    await sh_send_client(uid, f"⏳ Заявка #{dep['id']} на пополнение {sh_money(amount)} принята.\n"
+                              f"После проверки баланс обновится.")
+    return sh_json({"ok": True, "id": dep["id"]})
+
+
+async def api_shop_product_add(request):
+    user = sh_user_from_request(request)
+    if not user or not sh_is_admin(int(user["id"])):
+        return sh_json({"error": "Нет доступа."}, 403)
+    try:
+        body = await request.json()
+        name = str(body.get("name", "")).strip()[:40]
+        cat = body.get("cat")
+        price = round(float(body.get("price")), 2)
+        old = round(float(body.get("old") or 0), 2)
+        image = str(body.get("image", ""))
+    except Exception:
+        return sh_json({"error": "Проверьте название, категорию, цену и фото."}, 400)
+    if (not name or cat not in SH_CATS or price <= 0 or old < 0 or (old and old <= price)
+            or not image.startswith("data:image/") or len(image) > 1_500_000):
+        return sh_json({"error": "Проверьте название, категорию, цену и фото."}, 400)
+    pid = secrets.token_hex(4)
+    product = {"id": pid, "name": name, "cat": cat, "price": price, "old": old,
+               "image": image, "active": True}
+
+    def apply():
+        SH_DB["products"][pid] = product
+
+    ok, _ = await sh_change(f"add product {pid}", apply)
+    if not ok:
+        return sh_json({"error": "Не удалось сохранить товар."}, 500)
+    return sh_json({k: product[k] for k in ("id", "name", "cat", "price", "old", "image")})
+
+
+async def api_shop_product_del(request):
+    user = sh_user_from_request(request)
+    if not user or not sh_is_admin(int(user["id"])):
+        return sh_json({"error": "Нет доступа."}, 403)
+    pid = request.query.get("id", "")
+    if pid not in SH_DB["products"]:
+        return sh_json({"error": "Товар не найден."}, 404)
+
+    def apply():
+        SH_DB["products"].pop(pid, None)
+
+    ok, _ = await sh_change(f"delete product {pid}", apply)
+    if not ok:
+        return sh_json({"error": "Не удалось удалить товар."}, 500)
+    return sh_json({"ok": True})
+
+
+def sh_register_routes(app):
+    """Маршруты магазина добавляются в общий сервер бота (порт PORT от bothost)."""
+    app.router.add_route("OPTIONS", "/api/{tail:.*}", sh_options)
+    app.router.add_get("/api/products", api_shop_products)
+    app.router.add_get("/api/me", api_shop_me)
+    app.router.add_post("/api/order", api_shop_order)
+    app.router.add_post("/api/topup", api_shop_topup)
+    app.router.add_post("/api/products", api_shop_product_add)
+    app.router.add_delete("/api/products", api_shop_product_del)
+
+
+# ---------- кнопки и тексты бота ----------
+
+def sh_btn(text: str, *, data: str | None = None, webapp: str | None = None, style: str | None = None):
+    kw = {"text": text}
+    if data:
+        kw["callback_data"] = data
+    if webapp:
+        kw["web_app"] = WebAppInfo(url=webapp)
+    if style:
+        try:
+            return InlineKeyboardButton(**kw, style=style)
+        except Exception:
+            pass
+    return InlineKeyboardButton(**kw)
+
+
+def sh_webapp_url(page: str = "") -> str | None:
+    """Адрес мини-приложения с параметрами: api — адрес бота, page — открыть раздел (topup, buy)."""
+    if not SH_WEBAPP_URL.startswith("https://"):
+        return None
+    parts = urllib.parse.urlsplit(SH_WEBAPP_URL)
+    q = dict(urllib.parse.parse_qsl(parts.query))
+    if SH_API_URL:
+        q["api"] = SH_API_URL
+    if page:
+        q["page"] = page
+    return urllib.parse.urlunsplit((parts.scheme, parts.netloc, parts.path, urllib.parse.urlencode(q), ""))
+
+
+def sh_start_text(user) -> str:
+    nick = sh_nick_of(user.username, user.first_name or "", user.last_name or "")
+    return (f"Добро пожаловать, {nick}, в BABY UC! 🎮\n\n"
+            "Покупайте самые дешёвые UC в нашем магазине 👇")
+
+
+def sh_start_kb():
+    url = sh_webapp_url()
+    rows = [[sh_btn("🛒 Купить UC", webapp=url, style="primary")] if url
+            else [sh_btn("🛒 Купить UC", data="sh:nourl", style="primary")]]
+    rows.append([sh_btn("👤 Профиль", data="sh:profile", style="primary")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def sh_profile_text(rec: dict) -> str:
+    return (f"👤 Профиль\n\n"
+            f"Telegram ID: {rec['uid']}\n"
+            f"PUBG ID: {rec.get('player_id') or 'не указан'}\n\n"
+            f"💰 Баланс: {sh_money(rec['balance'])}\n"
+            f"🧾 Покупок: {rec['purchases']}")
+
+
+def sh_profile_kb():
+    rows = []
+    url = sh_webapp_url("topup")
+    if url:
+        rows.append([sh_btn("💳 Пополнить", webapp=url, style="primary")])
+    rows.append([sh_btn("⬅️ Назад", data="sh:home", style="primary")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def sh_order_kb(oid: int):
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [sh_btn("✅ Выполнено", data=f"sh:ok:{oid}", style="success")],
+        [sh_btn("❌ Отменить и вернуть", data=f"sh:no:{oid}", style="danger")],
+    ])
+
+
+def sh_deposit_kb(did: int):
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [sh_btn("✅ Зачислить", data=f"sh:dok:{did}", style="success")],
+        [sh_btn("❌ Отклонить", data=f"sh:dno:{did}", style="danger")],
+    ])
+
+
+def sh_order_admin_text(o: dict) -> str:
+    return (f"🧾 Заказ #{o['id']}\n"
+            f"Товар: {o['name']}\n"
+            f"Сумма: {sh_money(o['price'])}\n"
+            f"ID игрока: {o['player_id']}\n"
+            f"Клиент: {o['nick']} ({o['uid']})\n"
+            f"Статус: {o['status']}\n"
+            f"Время: {o['created_at']}")
+
+
+def sh_deposit_admin_text(d: dict) -> str:
+    return (f"💳 Пополнение #{d['id']}\n"
+            f"Сумма: {sh_money(d['amount'])}\n"
+            f"Клиент: {d['nick']} ({d['uid']})\n"
+            f"Статус: {d['status']}\n"
+            f"Время: {d['created_at']}\n\n"
+            f"Реквизиты:\n{SH_PAYMENT_INFO}")
+
+
+async def sh_send_admins(text: str, kb):
+    if SH_BOT is None:
+        return
+    for aid in SH_ADMIN_IDS:
+        try:
+            await SH_BOT.send_message(aid, text, reply_markup=kb)
+        except Exception:
+            sh_log.exception("Не удалось отправить админу %s", aid)
+
+
+async def sh_send_client(uid: int, text: str):
+    if SH_BOT is None:
+        return
+    try:
+        await SH_BOT.send_message(uid, text)
+    except Exception:
+        sh_log.exception("Не удалось отправить клиенту %s", uid)
+
+
+async def sh_edit(call: CallbackQuery, text: str, kb):
+    """Меняет текущее сообщение: подпись у фото или текст."""
+    msg = call.message
+    try:
+        if msg.photo:
+            await msg.edit_caption(caption=text, reply_markup=kb)
+        else:
+            await msg.edit_text(text, reply_markup=kb)
+    except TelegramBadRequest:
+        pass
+
+
+# ---------- обработчики бота ----------
+
+@sh_dp.message(CommandStart())
+async def sh_start(message: Message):
+    uid = message.from_user.id
+    chat_id = message.chat.id
+    try:
+        await message.delete()
+    except Exception:
+        pass
+    old = SH_UD.get(uid, {}).get("menu")
+    if old:
+        try:
+            await message.bot.delete_message(chat_id, old)
+        except Exception:
+            pass
+    if os.path.isfile(SH_START_PHOTO):
+        sent = await message.answer_photo(FSInputFile(SH_START_PHOTO),
+                                          caption=sh_start_text(message.from_user),
+                                          reply_markup=sh_start_kb())
+    else:
+        sent = await message.answer(sh_start_text(message.from_user), reply_markup=sh_start_kb())
+    SH_UD[uid] = {"menu": sent.message_id}
+
+
+@sh_dp.callback_query(F.data.startswith("sh:"))
+async def sh_on_callback(call: CallbackQuery):
+    parts = (call.data or "").split(":")
+    act = parts[1] if len(parts) > 1 else ""
+    uid = call.from_user.id
+    if act == "nourl":
+        await call.answer("Магазин ещё не подключён. Напишите в поддержку.", show_alert=True)
+        return
+    if act == "home":
+        await call.answer()
+        await sh_edit(call, sh_start_text(call.from_user), sh_start_kb())
+        return
+    if act == "profile":
+        await call.answer()
+        rec = sh_client(uid, name=sh_nick_of(call.from_user.username, call.from_user.first_name or "",
+                                             call.from_user.last_name or ""),
+                        username=call.from_user.username or "")
+        await sh_edit(call, sh_profile_text(rec), sh_profile_kb())
+        return
+    if act in ("ok", "no", "dok", "dno"):
+        if not sh_is_admin(uid):
+            await call.answer("Нет доступа.", show_alert=True)
+            return
+        try:
+            obj_id = int(parts[2])
+        except (IndexError, ValueError):
+            await call.answer()
+            return
+        await sh_decide(call, act, obj_id)
+        return
+    await call.answer()
+
+
+async def sh_decide(call: CallbackQuery, act: str, obj_id: int):
+    """Решение админа по заказу или пополнению."""
+    if act in ("ok", "no"):
+        def apply():
+            o = next((x for x in SH_DB["orders"] if x["id"] == obj_id), None)
+            if not o or o["status"] != SH_PENDING_ORDER:
+                raise LookupError("done")
+            if act == "ok":
+                o["status"] = "выполнено"
+            else:
+                rec = sh_client(o["uid"])
+                rec["balance"] = round(rec["balance"] + o["price"], 2)
+                rec["purchases"] = max(0, rec["purchases"] - 1)
+                o["status"] = "отменено"
+            return o
+
+        try:
+            ok, o = await sh_change(f"order #{obj_id} {act}", apply)
+        except LookupError:
+            await call.answer("Заказ уже обработан или не найден.", show_alert=True)
+            return
+        if not ok:
+            await call.answer("Не удалось сохранить. Попробуйте ещё раз.", show_alert=True)
+            return
+        if act == "ok":
+            await sh_send_client(o["uid"], f"✅ Ваш платёж успешно!\nЗаказ #{o['id']}: {o['name']}.\n"
+                                           f"UC будут начислены в течение 10–20 минут.\n\n"
+                                           f"Технически вопросы: {SH_SUPPORT_URL}")
+            status = "✅ Выполнено"
+        else:
+            bal = sh_client(o["uid"])["balance"]
+            await sh_send_client(o["uid"], f"❌ Заказ #{o['id']} отменён. "
+                                           f"{sh_money(o['price'])} возвращены на баланс.\n"
+                                           f"Баланс: {sh_money(bal)}\n\nВопросы: {SH_SUPPORT_URL}")
+            status = "❌ Отменено, деньги возвращены"
+        await call.answer("Готово")
+        await sh_edit(call, sh_order_admin_text(o) + f"\n\n{status}", None)
+        return
+
+    # пополнение баланса
+    def apply_dep():
+        d = next((x for x in SH_DB["deposits"] if x["id"] == obj_id), None)
+        if not d or d["status"] != SH_PENDING_DEPOSIT:
+            raise LookupError("done")
+        if act == "dok":
+            rec = sh_client(d["uid"])
+            rec["balance"] = round(rec["balance"] + d["amount"], 2)
+            d["status"] = "зачислено"
+        else:
+            d["status"] = "отклонено"
+        return d
+
+    try:
+        ok, d = await sh_change(f"deposit #{obj_id} {act}", apply_dep)
+    except LookupError:
+        await call.answer("Заявка уже обработана или не найдена.", show_alert=True)
+        return
+    if not ok:
+        await call.answer("Не удалось сохранить. Попробуйте ещё раз.", show_alert=True)
+        return
+    if act == "dok":
+        bal = sh_client(d["uid"])["balance"]
+        await sh_send_client(d["uid"], f"✅ Баланс пополнен на {sh_money(d['amount'])}.\n"
+                                       f"Текущий баланс: {sh_money(bal)}")
+        status = "✅ Зачислено"
+    else:
+        await sh_send_client(d["uid"], f"❌ Пополнение #{d['id']} отклонено. "
+                                       f"Если вы оплатили, напишите в поддержку: {SH_SUPPORT_URL}")
+        status = "❌ Отклонено"
+    await call.answer("Готово")
+    await sh_edit(call, sh_deposit_admin_text(d) + f"\n\n{status}", None)
+
 
 
 # ====================== запуск ======================
