@@ -234,6 +234,7 @@ const money = n => Number(n).toLocaleString('ru-RU', {maximumFractionDigits: 2})
 
 const API = new URLSearchParams(location.search).get('api') || '';
 async function api(path, method = 'GET', body) {
+  if (!API) throw new Error('Откройте магазин кнопкой из бота.');
   const r = await fetch(API + path, {method, headers: {'X-Init-Data': (tg && tg.initData) || '', 'Content-Type': 'application/json'}, body: body && JSON.stringify(body)});
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(j.error || 'Ошибка сети. Откройте магазин в Telegram.');
