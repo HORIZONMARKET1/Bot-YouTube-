@@ -7532,7 +7532,15 @@ class SHStorage:
             if r.status != 200:
                 raise RuntimeError(f"GitHub {r.status}: {await r.text()}")
             data = await r.json()
-        return json.loads(base64.b64decode(data["content"]).decode("utf-8"))
+        content = data.get("content") or ""
+        if not content:
+            # Файл больше 1 МБ: Contents API не отдаёт текст, берём блоб по sha (до 100 МБ)
+            url = f"https://api.github.com/repos/{SH_GH_REPO}/git/blobs/{data['sha']}"
+            async with s.get(url, headers=self._headers()) as r:
+                if r.status != 200:
+                    raise RuntimeError(f"GitHub blob {r.status}: {await r.text()}")
+                content = (await r.json()).get("content") or ""
+        return json.loads(base64.b64decode(content).decode("utf-8"))
 
     async def save(self, db: dict, message: str):
         async with self.lock:
@@ -7755,7 +7763,7 @@ async def api_shop_order(request):
     await sh_send_admins(sh_order_admin_text(order), sh_order_kb(order["id"]))
     await sh_send_client(uid, f"⏳ Заказ #{order['id']} принят: {order['name']}.\n"
                               f"UC будут начислены в течение 10–20 минут.\n"
-                              f"Баланс: {sh_money(bal)}\n\nТехническим вопросам: {SH_SUPPORT_URL}")
+                              f"Баланс: {sh_money(bal)}", sh_support_kb())
     return sh_json({"ok": True, "id": order["id"], "balance": bal})
 
 
@@ -8058,11 +8066,17 @@ async def sh_send_admins_photo(photo: bytes, caption: str, kb):
             sh_log.exception("Не удалось отправить чек админу %s", aid)
 
 
-async def sh_send_client(uid: int, text: str):
+def sh_support_kb():
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="💬 Поддержка", url=SH_SUPPORT_URL)],
+    ])
+
+
+async def sh_send_client(uid: int, text: str, kb=None):
     if SH_BOT is None:
         return
     try:
-        await SH_BOT.send_message(uid, text)
+        await SH_BOT.send_message(uid, text, reply_markup=kb)
     except Exception:
         sh_log.exception("Не удалось отправить клиенту %s", uid)
 
@@ -8162,15 +8176,21 @@ async def sh_decide(call: CallbackQuery, act: str, obj_id: int):
             await call.answer("Не удалось сохранить. Попробуйте ещё раз.", show_alert=True)
             return
         if act == "ok":
-            await sh_send_client(o["uid"], f"✅ Ваш платёж успешно!\nЗаказ #{o['id']}: {o['name']}.\n"
-                                           f"UC будут начислены в течение 10–20 минут.\n\n"
-                                           f"Технически вопросы: {SH_SUPPORT_URL}")
+            qty = re.search(r"\d+", str(o["name"]))
+            qty_text = f"{qty.group(0)} UC" if qty else o["name"]
+            await sh_send_client(
+                o["uid"],
+                f"✅ Ваши UC зачислены на ваш игровой аккаунт!\n"
+                f"Количество: {qty_text}\n"
+                f"ID игрока: {o['player_id']}\n"
+                f"Заказ #{o['id']}.",
+                sh_support_kb())
             status = "✅ Выполнено"
         else:
             bal = sh_client(o["uid"])["balance"]
             await sh_send_client(o["uid"], f"❌ Заказ #{o['id']} отменён. "
                                            f"{sh_money(o['price'])} возвращены на баланс.\n"
-                                           f"Баланс: {sh_money(bal)}\n\nВопросы: {SH_SUPPORT_URL}")
+                                           f"Баланс: {sh_money(bal)}", sh_support_kb())
             status = "❌ Отменено, деньги возвращены"
         await call.answer("Готово")
         await sh_edit(call, sh_order_admin_text(o) + f"\n\n{status}", None)
@@ -8204,7 +8224,7 @@ async def sh_decide(call: CallbackQuery, act: str, obj_id: int):
         status = "✅ Зачислено"
     else:
         await sh_send_client(d["uid"], f"❌ Пополнение #{d['id']} отклонено. "
-                                       f"Если вы оплатили, напишите в поддержку: {SH_SUPPORT_URL}")
+                                       f"Если вы оплатили, напишите в поддержку.", sh_support_kb())
         status = "❌ Отклонено"
     await call.answer("Готово")
     await sh_edit(call, sh_deposit_admin_text(d) + f"\n\n{status}", None)
