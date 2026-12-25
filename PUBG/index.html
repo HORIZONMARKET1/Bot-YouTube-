@@ -93,7 +93,7 @@ nav img{width:calc(var(--u)*46);height:calc(var(--u)*46);border-radius:50%;objec
 .pack img{width:100%}.old{color:#8a92a3;text-decoration:line-through;font-size:calc(var(--u)*27);padding-left:calc(var(--u)*12)}
 .price{color:#0a63e8}.empty{grid-column:1/-1;text-align:center;color:#5b6478;padding:30px 0}.del{color:#d32f2f;font-size:13px;margin-top:10px}
 #admin .panel{max-height:92vh;overflow:auto}select{width:100%;font:inherit;color:#0b0b0d;background:#fff;border:1px solid var(--line);border-radius:10px;padding:14px;margin-top:14px}
-#preview{max-height:120px;max-width:100%;margin-top:10px}#bpreview{max-height:120px;max-width:100%;margin-top:10px}.slide.ban>img{right:0;bottom:0;height:100%;width:100%;object-fit:cover}.bgo{position:absolute;right:calc(var(--u)*16);bottom:calc(var(--u)*16);padding:calc(var(--u)*8) calc(var(--u)*16);border-radius:calc(var(--u)*12);background:#0a63e8;color:#fff;font-weight:700;z-index:1}#rpreview{max-height:160px;max-width:100%;margin-top:10px}.brow{display:flex;gap:8px;align-items:center;margin:8px 0}.brow img{width:120px;height:48px;object-fit:cover;border-radius:10px;flex:0 0 auto}#bmodal .panel{max-height:92vh;overflow:auto}[hidden]{display:none!important}
+#preview{max-height:120px;max-width:100%;margin-top:10px}#bpreview{max-height:120px;max-width:100%;margin-top:10px}.slide.ban>img{right:0;bottom:0;height:100%;width:100%;object-fit:cover}.bgo{position:absolute;right:calc(var(--u)*16);bottom:calc(var(--u)*16);padding:calc(var(--u)*8) calc(var(--u)*16);border-radius:calc(var(--u)*12);background:#0a63e8;color:#fff;font-weight:700;z-index:1}#rpreview{max-height:160px;max-width:100%;margin-top:10px}.brow{display:flex;gap:8px;align-items:center;margin:8px 0}.brow img{width:120px;height:48px;object-fit:cover;border-radius:10px;flex:0 0 auto}#bmodal .panel{max-height:92vh;overflow:auto}#rmodal{background:#fff;z-index:6}#rmodal .panel{background:#fff;height:100%;margin:0 auto;border-radius:0;box-shadow:none;overflow:auto;padding-top:calc(14px + env(safe-area-inset-top));max-width:480px}#rmodal .shut{display:block}[hidden]{display:none!important}
 #pay{background:#fff}
 #pay .panel{height:100%;margin:0 auto;border-radius:0;box-shadow:none;overflow:auto;padding-top:calc(14px + env(safe-area-inset-top))}
 #pay .shut{display:block}
@@ -205,6 +205,7 @@ nav img{width:calc(var(--u)*46);height:calc(var(--u)*46);border-radius:50%;objec
 </div>
 <div class="modal" id="rmodal" hidden>
   <div class="panel">
+    <button type="button" id="rclose" class="shut">‹ Назад</button>
     <h2>Отправьте чек</h2>
     <p id="rsum"></p>
     <p><b>Без чека ваш платёж не подтверждается.</b></p>
@@ -213,7 +214,6 @@ nav img{width:calc(var(--u)*46);height:calc(var(--u)*46);border-radius:50%;objec
     <img id="rpreview" alt="" hidden>
     <button class="main-btn" id="rsend">Отправить чек</button>
     <p id="rmsg" role="status"></p>
-    <button type="button" id="rclose" class="shut">Закрыть</button>
   </div>
 </div>
 <nav>
