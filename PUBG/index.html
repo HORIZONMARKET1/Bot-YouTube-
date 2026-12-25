@@ -93,7 +93,7 @@ nav img{width:calc(var(--u)*46);height:calc(var(--u)*46);border-radius:50%;objec
 .pack img{width:100%}.old{color:#8a92a3;text-decoration:line-through;font-size:calc(var(--u)*27);padding-left:calc(var(--u)*12)}
 .price{color:#0a63e8}.empty{grid-column:1/-1;text-align:center;color:#5b6478;padding:30px 0}.del{color:#d32f2f;font-size:13px;margin-top:10px}
 #admin .panel{max-height:92vh;overflow:auto}select{width:100%;font:inherit;color:#0b0b0d;background:#fff;border:1px solid var(--line);border-radius:10px;padding:14px;margin-top:14px}
-#preview{max-height:120px;max-width:100%;margin-top:10px}[hidden]{display:none!important}
+#preview{max-height:120px;max-width:100%;margin-top:10px}#bpreview{max-height:120px;max-width:100%;margin-top:10px}.slide.ban>img{right:0;bottom:0;height:100%;width:100%;object-fit:cover}.bgo{position:absolute;right:calc(var(--u)*16);bottom:calc(var(--u)*16);padding:calc(var(--u)*8) calc(var(--u)*16);border-radius:calc(var(--u)*12);background:#0a63e8;color:#fff;font-weight:700;z-index:1}#rpreview{max-height:160px;max-width:100%;margin-top:10px}.brow{display:flex;gap:8px;align-items:center;margin:8px 0}.brow img{width:120px;height:48px;object-fit:cover;border-radius:10px;flex:0 0 auto}#bmodal .panel{max-height:92vh;overflow:auto}[hidden]{display:none!important}
 #pay{background:#fff}
 #pay .panel{height:100%;margin:0 auto;border-radius:0;box-shadow:none;overflow:auto;padding-top:calc(14px + env(safe-area-inset-top))}
 #pay .shut{display:block}
@@ -143,6 +143,7 @@ nav img{width:calc(var(--u)*46);height:calc(var(--u)*46);border-radius:50%;objec
       <button class="main-btn" id="topup">Пополнить</button>
     </div>
     <button class="main-btn" id="add" hidden><span>+ Добавить товар</span></button>
+    <button class="main-btn" id="addban" hidden><span>+ Баннер на главную</span></button>
     <h2>История заказов</h2>
     <div id="history"></div>
   </section>
@@ -188,6 +189,33 @@ nav img{width:calc(var(--u)*46);height:calc(var(--u)*46);border-radius:50%;objec
   </form>
 </div>
 
+<div class="modal" id="bmodal" hidden>
+  <div class="panel">
+    <h2>Баннеры на главной</h2>
+    <p id="bcount"></p>
+    <div id="blist"></div>
+    <input id="bfile" type="file" accept="image/png,image/webp,image/jpeg">
+    <input id="blink" type="url" maxlength="300" placeholder="Ссылка для кнопки «Перейти» (необязательно)">
+    <p>До 3 баннеров, сменяются каждые 5 секунд</p>
+    <img id="bpreview" alt="" hidden>
+    <button class="main-btn" id="bsend">Добавить баннер</button>
+    <p id="bmsg" role="status"></p>
+    <button type="button" id="bclose" class="shut">Закрыть</button>
+  </div>
+</div>
+<div class="modal" id="rmodal" hidden>
+  <div class="panel">
+    <h2>Отправьте чек</h2>
+    <p id="rsum"></p>
+    <p><b>Без чека ваш платёж не подтверждается.</b></p>
+    <button class="main-btn" id="rpick">Загрузить чек</button>
+    <input id="rfile" type="file" accept="image/*" hidden>
+    <img id="rpreview" alt="" hidden>
+    <button class="main-btn" id="rsend">Отправить чек</button>
+    <p id="rmsg" role="status"></p>
+    <button type="button" id="rclose" class="shut">Закрыть</button>
+  </div>
+</div>
 <nav>
   <button data-go="home" aria-label="Главная" class="on"><svg viewBox="0 0 24 24"><path d="M3 11l9-8 9 8v10h-6v-6H9v6H3z"/></svg></button>
   <button data-go="buy" aria-label="Купить"><svg viewBox="0 0 24 24"><path d="M2 3h3l3 12h10l3-8H6"/><circle cx="9" cy="20" r="1.5"/><circle cx="17" cy="20" r="1.5"/></svg></button>
@@ -276,8 +304,12 @@ async function start() {
       showBalance();
     }
   } catch {}
+  try { banners = await api('/api/banners'); } catch { banners = []; }
   $('add').hidden = !isAdmin;
+  $('addban').hidden = !isAdmin;
   render();
+  renderBanners();
+  renderBAdmin();
 }
 
 // Админ: добавление товара
@@ -313,11 +345,131 @@ $('form').onsubmit = async e => {
   } catch (e) { $('amsg').textContent = e.message; }
 };
 
-$('slides').onscroll = e => {
-  const n = Math.round(e.target.scrollLeft / e.target.clientWidth);
+// Слайдшоу на главной: баннеры админа (до 3), смена каждые 5 секунд
+let banners = [], slideTimer = null;
+const SLIDE_MS = 5000, MAX_BANNERS = 3;
+const defSlides = $('slides').innerHTML, defDots = $('dots').innerHTML;
+function openLink(url) {
+  if (tg && tg.openLink) tg.openLink(url); else window.open(url, '_blank');
+}
+function showDot() {
+  const box = $('slides'), n = Math.round(box.scrollLeft / box.clientWidth);
   [...$('dots').children].forEach((x, i) => x.classList.toggle('on', i === n));
+}
+function autoSlide() {
+  clearInterval(slideTimer);
+  if ($('slides').children.length < 2) return;
+  slideTimer = setInterval(() => {
+    const box = $('slides'), n = box.children.length;
+    const cur = Math.round(box.scrollLeft / box.clientWidth);
+    const next = (cur + 1) % n;
+    box.scrollTo({left: box.children[next].offsetLeft - box.children[0].offsetLeft, behavior: 'smooth'});
+  }, SLIDE_MS);
+}
+function renderBanners() {
+  const toBuy = () => document.querySelector('nav [data-go="buy"]').click();
+  if (banners.length) {
+    $('slides').replaceChildren(...banners.map(b => {
+      const s = el('button', 'slide ban');
+      const img = el('img', ''); img.src = b.image; img.alt = '';
+      s.append(img);
+      if (b.link) {
+        s.append(el('span', 'bgo', 'Перейти ›'));
+        s.onclick = () => openLink(b.link);
+        s.querySelector('.bgo').onclick = e => { e.stopPropagation(); openLink(b.link); };
+      } else s.onclick = toBuy;
+      return s;
+    }));
+    $('dots').replaceChildren(...banners.map((_, i) => el('i', i ? '' : 'on')));
+  } else {
+    $('slides').innerHTML = defSlides;
+    $('dots').innerHTML = defDots;
+    $('slides').querySelectorAll('[data-go]').forEach(b => b.onclick = toBuy);
+  }
+  $('slides').scrollLeft = 0;
+  showDot();
+  autoSlide();
+}
+$('slides').onscroll = () => { showDot(); autoSlide(); };
+
+// Админ: баннеры
+function renderBAdmin() {
+  $('bcount').textContent = `Баннеров: ${banners.length} из ${MAX_BANNERS}`;
+  $('blist').replaceChildren(...banners.map(b => {
+    const row = el('div', 'brow');
+    const img = el('img', ''); img.src = b.image; img.alt = '';
+    const del = el('button', 'del', 'Удалить');
+    del.onclick = async () => {
+      if (del.textContent === 'Удалить') return del.textContent = 'Нажмите ещё раз';
+      try {
+        await api('/api/banners?id=' + b.id, 'DELETE');
+        banners = banners.filter(x => x.id !== b.id);
+        renderBanners(); renderBAdmin();
+      } catch (e) { $('bmsg').textContent = e.message; }
+    };
+    row.append(img, del);
+    return row;
+  }));
+}
+let bphoto = '';
+$('addban').onclick = () => {
+  bphoto = ''; $('bpreview').hidden = true; $('bfile').value = ''; $('bmsg').textContent = '';
+  renderBAdmin(); $('bmodal').hidden = false;
+};
+$('bclose').onclick = () => $('bmodal').hidden = true;
+$('bfile').onchange = async () => {
+  bphoto = ''; $('bpreview').hidden = true;
+  const file = $('bfile').files[0];
+  if (!file) return;
+  try {
+    const img = await createImageBitmap(file);
+    const k = Math.min(1, 900 / img.width);
+    const cv = document.createElement('canvas');
+    cv.width = Math.round(img.width * k); cv.height = Math.round(img.height * k);
+    cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
+    bphoto = cv.toDataURL('image/webp', .85);
+    $('bpreview').src = bphoto; $('bpreview').hidden = false;
+  } catch { $('bmsg').textContent = 'Не удалось открыть фото.'; }
+};
+$('bsend').onclick = async () => {
+  if (!bphoto) return $('bmsg').textContent = 'Выберите фото.';
+  if (banners.length >= MAX_BANNERS) return $('bmsg').textContent = `Больше ${MAX_BANNERS} баннеров не добавить.`;
+  $('bmsg').textContent = 'Сохраняю…';
+  try {
+    banners.push(await api('/api/banners', 'POST', {image: bphoto, link: $('blink').value.trim()}));
+    bphoto = ''; $('bpreview').hidden = true; $('bfile').value = ''; $('blink').value = '';
+    $('bmsg').textContent = 'Баннер добавлен.';
+    renderBanners(); renderBAdmin();
+  } catch (e) { $('bmsg').textContent = e.message; }
 };
 $('close').onclick = () => $('sheet').hidden = true;
+
+// Чек после «Я перевёл»
+$('rpick').onclick = () => $('rfile').click();
+$('rclose').onclick = () => $('rmodal').hidden = true;
+$('rfile').onchange = async () => {
+  rphoto = ''; $('rpreview').hidden = true;
+  const file = $('rfile').files[0];
+  if (!file) return;
+  try {
+    const img = await createImageBitmap(file);
+    const k = Math.min(1, 1400 / Math.max(img.width, img.height));
+    const cv = document.createElement('canvas');
+    cv.width = Math.round(img.width * k); cv.height = Math.round(img.height * k);
+    cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
+    rphoto = cv.toDataURL('image/webp', .85);
+    $('rpreview').src = rphoto; $('rpreview').hidden = false; $('rmsg').textContent = '';
+  } catch { $('rmsg').textContent = 'Не удалось открыть фото.'; }
+};
+$('rsend').onclick = async () => {
+  if (!rphoto) return $('rmsg').textContent = 'Сначала загрузите фото чека.';
+  $('rmsg').textContent = 'Отправляю…';
+  try {
+    await api('/api/topup/receipt', 'POST', {id: topupId, image: rphoto});
+    $('rmsg').textContent = 'Ваш платёж принят, обрабатывается.';
+    $('rsend').disabled = true; $('rpick').disabled = true;
+  } catch (e) { $('rmsg').textContent = e.message; }
+};
 
 document.querySelectorAll('[data-go]').forEach(btn => btn.onclick = () => {
   const page = btn.dataset.go;
@@ -380,10 +532,19 @@ function showBalance() {
 showBalance();
 $('topup').onclick = () => { $('paymsg').textContent = ''; $('pay').hidden = false; };
 document.querySelector('.shut').onclick = () => $('pay').hidden = true;
+let topupId = 0, rphoto = '';
 $('paysend').onclick = async () => {
   const amount = Number($('amount').value);
   if (!Number.isInteger(amount) || amount < 10) return $('paymsg').textContent = 'Введите сумму от 10 TJS.';
-  try { await api('/api/topup', 'POST', {amount}); $('paymsg').textContent = 'Заявка отправлена. Баланс обновится после проверки.'; }
+  try {
+    const res = await api('/api/topup', 'POST', {amount});
+    topupId = res.id; rphoto = '';
+    $('rfile').value = ''; $('rpreview').hidden = true; $('rmsg').textContent = '';
+    $('rsend').disabled = false; $('rpick').disabled = false;
+    $('rsum').textContent = `Сумма: ${money(amount)}`;
+    $('paymsg').textContent = '';
+    $('pay').hidden = true; $('rmodal').hidden = false;
+  }
   catch (e) { $('paymsg').textContent = e.message; }
 };
 $('order').onclick = async () => {
@@ -407,6 +568,7 @@ start().then(() => {
   const page = new URLSearchParams(location.search).get('page');
   if (page === 'topup') $('topup').click();
   if (page === 'buy') document.querySelector('nav [data-go="buy"]').click();
+  if (page === 'admin') { document.querySelector('nav [data-go="profile"]').click(); if (isAdmin) $('add').click(); }
 });
 </script>
 </body>
