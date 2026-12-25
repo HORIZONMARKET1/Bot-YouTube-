@@ -7707,6 +7707,16 @@ async def api_shop_products(request):
     return sh_json(items)
 
 
+async def api_shop_orders(request):
+    user = sh_user_from_request(request)
+    if not user:
+        return sh_json({"error": "Откройте магазин в Telegram."}, 401)
+    uid = int(user["id"])
+    mine = [o for o in SH_DB["orders"] if o["uid"] == uid][:30]
+    return sh_json([{"id": o["id"], "name": o["name"], "price": o["price"], "player_id": o["player_id"],
+                     "status": o["status"], "created_at": o["created_at"]} for o in mine])
+
+
 async def api_shop_me(request):
     user = sh_user_from_request(request)
     if not user:
@@ -7940,6 +7950,7 @@ def sh_register_routes(app):
     app.router.add_route("OPTIONS", "/api/{tail:.*}", sh_options)
     app.router.add_get("/api/products", api_shop_products)
     app.router.add_get("/api/me", api_shop_me)
+    app.router.add_get("/api/orders", api_shop_orders)
     app.router.add_post("/api/order", api_shop_order)
     app.router.add_post("/api/topup", api_shop_topup)
     app.router.add_post("/api/topup/receipt", api_shop_topup_receipt)
