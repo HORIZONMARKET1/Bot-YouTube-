@@ -7584,6 +7584,15 @@ async def sh_setup_commands(bot: Bot):
         await bot.set_my_commands([BotCommand(command="start", description="🚀 Начать")])
     except Exception:
         pass
+    # Кнопка «UC» слева от поля ввода сразу открывает мини-приложение магазина
+    try:
+        from aiogram.types import MenuButtonWebApp
+        url = sh_webapp_url()
+        if url:
+            await bot.set_chat_menu_button(
+                menu_button=MenuButtonWebApp(text="UC", web_app=WebAppInfo(url=url)))
+    except Exception:
+        logging.exception("Не удалось задать кнопку UC у бота магазина")
 
 
 # ---------- база: сохранение, счётчики, клиенты ----------
@@ -8125,6 +8134,7 @@ async def sh_start(message: Message):
                                           caption=sh_start_text(message.from_user),
                                           reply_markup=sh_start_kb())
     else:
+        logging.warning("Фото для /start не найдено: %s (файл не загружен на сервер)", SH_START_PHOTO)
         sent = await message.answer(sh_start_text(message.from_user), reply_markup=sh_start_kb())
     SH_UD[uid] = {"menu": sent.message_id}
 
