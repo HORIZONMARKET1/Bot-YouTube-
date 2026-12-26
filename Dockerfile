@@ -23,6 +23,8 @@ COPY webapp ./webapp
 # Mini App второго бота (InstaFlow)
 COPY Bot2 ./Bot2
 COPY cover.jpg cover_thumb.jpg ./
+# Фото для /start магазина (BABY UC)
+COPY baby_start.png ./
 
 ENV HOME=/root \
     DATA_DIR=/app/data \
