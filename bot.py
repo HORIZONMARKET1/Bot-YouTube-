@@ -199,6 +199,11 @@ TEXTS = {
         "rate": "🚦 Слишком часто. Подожди {s} сек.",
         "fail": "❌ Не удалось скачать: ",
         "no_photo": "❌ Фото по этой ссылке не найдено",
+        "pdf_build": "📄 Собираю PDF из {n} фото...",
+        "pdf_limit": "⚠️ Максимум {n} фото в одном PDF. Остальные не добавлены.",
+        "pdf_fail": "❌ Не удалось собрать PDF: ",
+        "pdf_ocr": "🔍 Распознаю текст для Word и Excel...",
+        "pdf_office_fail": "⚠️ PDF готов, но Word/Excel не получились: ",
         "no_audio": "❌ В этом видео нет звука (или Instagram не отдаёт его боту), поэтому MP3 сделать нельзя.",
         "ask_no_audio": "⚠️ У этого видео нет аудио.\nВсё равно скачать без звука?",
         "yes": "✅ Да",
@@ -271,6 +276,11 @@ TEXTS = {
         "rate": "🚦 Хеле зуд-зуд. {s} сония интизор шавед.",
         "fail": "❌ Боргирӣ нашуд: ",
         "no_photo": "❌ Аксе бо ин пайванд ёфт нашуд",
+        "pdf_build": "📄 PDF аз {n} акс ҷамъ карда истодаам...",
+        "pdf_limit": "⚠️ Дар як PDF ҳадди аксар {n} акс. Бақиясӣ илова нашуд.",
+        "pdf_fail": "❌ PDF сохта нашуд: ",
+        "pdf_ocr": "🔍 Матнро барои Word ва Excel хонда истодаам...",
+        "pdf_office_fail": "⚠️ PDF тайёр, аммо Word/Excel сохта нашуд: ",
         "no_audio": "❌ Дар ин видео садо нест (ё Instagram онро ба бот намедиҳад), барои ҳамин MP3 сохтан мумкин нест.",
         "ask_no_audio": "⚠️ Ин видео аудио надорад.\nБо вуҷуди ин бе садо боргирӣ шавад?",
         "yes": "✅ Ҳа",
@@ -2372,6 +2382,211 @@ async def on_no_audio(call: CallbackQuery, bot: Bot):
     finally:
         task.cancel()
         shutil.rmtree(item["tmp"], ignore_errors=True)
+
+
+# ====================== фото → PDF ======================
+# Фото (или картинки файлом) складываются в задание пользователя. Когда присылать
+# перестали на PDF_WAIT сек — бот собирает один PDF из всех фото по порядку отправки.
+PDF_WAIT = 3.0        # пауза после последнего фото, сек
+PDF_MAX_PAGES = 50    # максимум страниц в одном PDF
+pdf_jobs: dict[int, dict] = {}  # uid -> задание: файлы, счётчики, таймер
+
+
+def _doc_is_image(m: Message) -> bool:
+    d = m.document
+    return bool(d and d.mime_type and d.mime_type.startswith("image/"))
+
+
+def _normalize_photos(paths: list[Path], outdir: Path) -> list[Path]:
+    """Приводит фото к JPEG/PNG без потери качества. Оригинал не трогаем, если поворот не нужен."""
+    from PIL import Image, ImageOps
+
+    res: list[Path] = []
+    for i, p in enumerate(paths):
+        with Image.open(p) as im:
+            fmt = im.format
+            orient = im.getexif().get(274, 1)  # EXIF Orientation: поворот фото с телефона
+            if fmt in ("JPEG", "PNG") and orient in (None, 1):
+                res.append(p)  # исходный файл уже подходит — пересохранять не нужно
+                continue
+            fixed = ImageOps.exif_transpose(im)
+            if fmt == "JPEG":  # повёрнутый JPEG: сохраняем почти без потерь (quality=95)
+                out = outdir / f"n{i:03d}.jpg"
+                fixed.convert("RGB").save(out, "JPEG", quality=95, subsampling=0)
+            else:  # PNG/WebP и пр.: PNG — полностью без потерь
+                out = outdir / f"n{i:03d}.png"
+                mode = "RGBA" if "A" in fixed.getbands() else "RGB"
+                fixed.convert(mode).save(out, "PNG")
+            res.append(out)
+    return res
+
+
+def _build_pdf(paths: list[Path], out: Path) -> None:
+    """PDF через img2pdf: исходные JPEG/PNG встраиваются как есть, без пережатия."""
+    import img2pdf  # pip install img2pdf
+
+    a4 = (img2pdf.mm_to_pt(210), img2pdf.mm_to_pt(297))
+    layout = img2pdf.get_layout_fun(a4)  # каждая страница — A4, фото вписано без обрезки
+    out.write_bytes(img2pdf.convert([str(p) for p in paths], layout_fun=layout))
+
+
+def _ocr_pages(paths: list[Path]) -> list[str]:
+    import pytesseract  # pip install pytesseract + системный tesseract
+    from PIL import Image
+
+    available = set(pytesseract.get_languages(config=""))
+    lang = "+".join(l for l in ("rus", "tgk", "eng") if l in available) or "eng"
+    texts = []
+    for p in paths:
+        with Image.open(p) as im:
+            texts.append(pytesseract.image_to_string(im, lang=lang))
+    return texts
+
+
+def _build_docx(paths: list[Path], texts: list[str], out: Path) -> None:
+    from docx import Document
+    from docx.shared import Cm
+
+    doc = Document()
+    for i, (p, text) in enumerate(zip(paths, texts), 1):
+        doc.add_heading(f"Страница {i}", level=2)
+        doc.add_picture(str(p), width=Cm(16))
+        for line in text.splitlines():
+            if line.strip():
+                doc.add_paragraph(line.strip())
+        if i < len(paths):
+            doc.add_page_break()
+    doc.save(out)
+
+
+def _build_xlsx(texts: list[str], out: Path) -> None:
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font, PatternFill
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Текст"
+    ws.append(["Страница", "№ строки", "Текст"])
+    for c in ws[1]:
+        c.font = Font(bold=True, color="FFFFFF")
+        c.fill = PatternFill("solid", fgColor="1F4E78")
+        c.alignment = Alignment(horizontal="center")
+    for page, text in enumerate(texts, 1):
+        n = 0
+        for line in text.splitlines():
+            if line.strip():
+                n += 1
+                ws.append([page, n, line.strip()])
+    for row in ws.iter_rows(min_row=2, min_col=3, max_col=3):
+        for c in row:
+            c.alignment = Alignment(wrap_text=True, vertical="top")
+    ws.column_dimensions["A"].width = 12
+    ws.column_dimensions["B"].width = 12
+    ws.column_dimensions["C"].width = 100
+    ws.freeze_panes = "A2"
+    ws.auto_filter.ref = ws.dimensions
+    wb.save(out)
+
+
+async def _pdf_send(job: dict) -> None:
+    bot: Bot = job["bot"]
+    chat_id: int = job["chat"]
+    uid: int = job["uid"]
+    raw = [p for _, p in sorted(job["files"], key=lambda x: x[0])]
+    n = len(raw)
+    tmp = Path(job["dir"])
+    status = None
+    try:
+        status = await bot.send_message(chat_id, t(uid, "pdf_build").format(n=n))
+        paths = await asyncio.to_thread(_normalize_photos, raw, tmp)
+        pdf = tmp / "photos.pdf"
+        await asyncio.to_thread(_build_pdf, paths, pdf)
+        await bot.send_document(chat_id, FSInputFile(pdf, filename=f"photos_{n}.pdf"), caption=CAPTION)
+    except Exception as e:
+        logging.exception("Ошибка сборки PDF")
+        await bot.send_message(chat_id, f"{t(uid, 'pdf_fail')}{str(e)[:200]}")
+        shutil.rmtree(tmp, ignore_errors=True)
+        return
+
+    # Word и Excel: распознаём текст. Если OCR недоступен — PDF уже отправлен.
+    try:
+        if status:
+            await status.edit_text(t(uid, "pdf_ocr"))
+        texts = await asyncio.to_thread(_ocr_pages, paths)
+        docx_path, xlsx_path = tmp / "photos.docx", tmp / "photos.xlsx"
+        await asyncio.to_thread(_build_docx, paths, texts, docx_path)
+        await asyncio.to_thread(_build_xlsx, texts, xlsx_path)
+        await bot.send_document(chat_id, FSInputFile(docx_path, filename=f"photos_{n}.docx"), caption=CAPTION)
+        await bot.send_document(chat_id, FSInputFile(xlsx_path, filename=f"photos_{n}.xlsx"), caption=CAPTION)
+    except Exception as e:
+        logging.exception("Ошибка Word/Excel")
+        await bot.send_message(chat_id, f"{t(uid, 'pdf_office_fail')}{str(e)[:200]}")
+    finally:
+        if status:
+            try:
+                await status.delete()
+            except Exception:
+                pass
+        add_download(uid, "photo")
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+async def _pdf_wait_then_send(uid: int) -> None:
+    while True:
+        await asyncio.sleep(PDF_WAIT)  # новое фото отменит этот таймер
+        job = pdf_jobs.get(uid)
+        if job is None:
+            return
+        if job["pending"] == 0:  # все фото скачаны
+            break
+    await _pdf_send(pdf_jobs.pop(uid))
+
+
+def _pdf_schedule(uid: int) -> None:
+    job = pdf_jobs.get(uid)
+    if job is None:
+        return
+    if job["task"] is not None and not job["task"].done():
+        job["task"].cancel()
+    job["task"] = asyncio.create_task(_pdf_wait_then_send(uid))
+
+
+@dp.message(F.photo | F.func(_doc_is_image))
+async def got_image_for_pdf(message: Message, bot: Bot):
+    uid = message.from_user.id
+    ensure_user(uid)
+    if get_lang(uid) is None:
+        await message.answer(LANG_PROMPT, reply_markup=lang_keyboard())
+        return
+
+    job = pdf_jobs.get(uid)
+    if job is None:
+        job = {
+            "uid": uid, "bot": bot, "chat": message.chat.id,
+            "dir": tempfile.mkdtemp(prefix="pdf_"),
+            "files": [], "seq": 0, "pending": 0, "task": None, "warned": False,
+        }
+        pdf_jobs[uid] = job
+
+    if len(job["files"]) + job["pending"] >= PDF_MAX_PAGES:
+        if not job["warned"]:
+            job["warned"] = True
+            await message.answer(t(uid, "pdf_limit").format(n=PDF_MAX_PAGES))
+        return
+
+    job["seq"] += 1
+    idx = job["seq"]  # порядок отправки сохраняем, даже если скачивание идёт параллельно
+    dest = Path(job["dir"]) / f"{idx:03d}.jpg"
+    src = message.photo[-1] if message.photo else message.document  # самое большое фото
+    job["pending"] += 1
+    try:
+        await bot.download(src, destination=dest)
+        job["files"].append((idx, dest))
+    except Exception:
+        logging.exception("PDF: не удалось скачать фото")
+    finally:
+        job["pending"] -= 1
+    _pdf_schedule(uid)
 
 
 @dp.message()
