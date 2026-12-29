@@ -1,8 +1,14 @@
 FROM python:3.12-slim
 
 # ffmpeg нужен для MP3, склейки видео+аудио и сжатия
+# tesseract нужен для распознавания текста в Word и Excel (фото → PDF)
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ffmpeg \
+    && apt-get install -y --no-install-recommends \
+        ffmpeg \
+        tesseract-ocr \
+        tesseract-ocr-rus \
+        tesseract-ocr-tgk \
+        tesseract-ocr-eng \
     && rm -rf /var/lib/apt/lists/*
 
 # Deno нужен yt-dlp для расшифровки ссылок YouTube
@@ -12,6 +18,9 @@ COPY --from=denoland/deno:bin /deno /usr/local/bin/deno
 WORKDIR /usr/src/app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
+
+# Библиотеки для фото → PDF / Word / Excel
+RUN pip install --no-cache-dir pillow img2pdf pytesseract python-docx openpyxl
 
 # Распознавание музыки (shazamio). Если не поставился или ломает aiogram — бот всё равно соберётся без него
 RUN pip install --no-cache-dir shazamio \
